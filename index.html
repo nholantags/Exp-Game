@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Last Drop: trench stage</title>
+<meta name="claude:search" content="A playable squad defense game. Command three riflemen and an engineer holding a snowy trench line against waves of alien bugs for four minutes, while drop ships bring ammo, grenades and building materials. Real-time tactics seen from above, with pause, for phones and browsers.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@500;600;700&family=Saira+Stencil+One&display=swap">
+</head>
+<body>
+<canvas id="field" aria-label="Battlefield"></canvas>
+<div id="tags"></div>
+
+<div id="hud" hidden>
+  <header>
+    <div id="base"><span>Base</span><i><b id="basebar"></b></i></div>
+    <div id="clock"><strong id="time">4:00</strong><span id="drop">Drop in 25s</span></div>
+    <div id="tools">
+      <canvas id="map" width="160" height="88" aria-label="Map. Tap to look there."></canvas>
+      <button id="sound" aria-label="Sound" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/></svg></button>
+      <button id="pause" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
+    </div>
+  </header>
+  <p id="toast" role="status"></p>
+  <footer>
+    <div id="squad"></div>
+    <div id="acts">
+      <button id="all">All</button>
+      <button id="grenade">Grenade</button>
+      <button id="go">Start</button>
+    </div>
+  </footer>
+</div>
+
+<section id="panel">
+  <div>
+    <h1 id="ptitle">Last Drop</h1>
+    <p id="ptext"></p>
+    <ul id="plist"></ul>
+    <div class="row"><button id="main"></button><button id="alt" class="quiet"></button></div>
+  </div>
+</section>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
