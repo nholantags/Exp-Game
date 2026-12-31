@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { heightAt } from './ground';
 
-const MAX = 420, DECALS = 140, TRACERS = 40;
+const MAX = 900, DECALS = 140, TRACERS = 40;
 const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
 interface Bit { p: THREE.Vector3; v: THREE.Vector3; life: number; span: number; size: number; drag: number; float: boolean }
 
@@ -9,10 +9,12 @@ interface Bit { p: THREE.Vector3; v: THREE.Vector3; life: number; span: number; 
 export class Effects {
   readonly group = new THREE.Group();
   shake = 0;
+  /** How bright smoke and dirt look, by the hour. Sparks and flames always glow. */
+  daylight = 1;
   private bits: (Bit | null)[] = Array(MAX).fill(null);
   private next = 0;
   private splat = 0;
-  private cubes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshLambertMaterial(), MAX);
+  private cubes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshBasicMaterial(), MAX);
   private decals = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 9).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }), DECALS);
   private tracers: { m: THREE.Mesh; life: number }[] = [];
   private flash = new THREE.PointLight('#ffb060', 0, 12, 1.5);
@@ -34,8 +36,8 @@ export class Effects {
     this.group.add(this.flash);
   }
 
-  burst(x: number, y: number, z: number, n: number, colour: string, o: { speed?: number; up?: number; size?: number; life?: number; float?: boolean } = {}) {
-    const { speed = 2, up = 2.5, size = 0.07, life = 0.6, float = false } = o, c = new THREE.Color(colour);
+  burst(x: number, y: number, z: number, n: number, colour: string, o: { speed?: number; up?: number; size?: number; life?: number; float?: boolean; glow?: boolean } = {}) {
+    const { speed = 2, up = 2.5, size = 0.07, life = 0.6, float = false } = o, c = new THREE.Color(colour).multiplyScalar(o.glow ? 1.5 : this.daylight);
     for (let k = 0; k < n; k++) {
       const a = Math.random() * Math.PI * 2, s = Math.random() * speed, i = this.next;
       this.next = (this.next + 1) % MAX;
@@ -51,19 +53,24 @@ export class Effects {
     this.decals.setColorAt(i, new THREE.Color(colour));
     this.decals.instanceMatrix.needsUpdate = this.decals.instanceColor!.needsUpdate = true;
   }
-  tracer(a: THREE.Vector3, b: THREE.Vector3) {
+  tracer(a: THREE.Vector3, b: THREE.Vector3, heavy = false) {
     const t = this.tracers.find((v) => v.life <= 0);
     if (!t) return;
     const d = b.clone().sub(a);
     t.m.position.copy(a).addScaledVector(d, 0.5);
     t.m.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), d.clone().normalize());
-    t.m.scale.set(d.length(), 1, 1);
-    t.m.visible = true; t.life = 0.06;
-    this.burst(a.x, a.y, a.z, 2, '#ffd27a', { speed: 1, up: 0.8, size: 0.07, life: 0.1 });
+    t.m.scale.set(d.length(), heavy ? 2.2 : 1, heavy ? 2.2 : 1);
+    t.m.visible = true; t.life = heavy ? 0.16 : 0.06;
+    this.burst(a.x, a.y, a.z, 2, '#ffd27a', { speed: 1, up: 0.8, size: 0.07, life: 0.1, glow: true });
+  }
+  flame(x: number, z: number, big: boolean) {
+    const y = heightAt(x, z), r = big ? 0.5 : 0.8, a = Math.random() * 6.3, d = Math.random() * r;
+    this.burst(x + Math.cos(a) * d, y + 0.1 + Math.random() * (big ? 0.9 : 0.1), z + Math.sin(a) * d, 1, Math.random() < 0.5 ? '#ff7a2a' : '#ffc14d', { speed: 0.4, up: 2.6, size: 0.21, life: 0.6, float: true, glow: true });
+    if (Math.random() < 0.3) this.burst(x, y + (big ? 1.6 : 0.6), z, 1, '#3d3a39', { speed: 0.5, up: 1.6, size: 0.26, life: 1.6, float: true });
   }
   blast(x: number, z: number) {
     const y = heightAt(x, z);
-    this.burst(x, y + 0.3, z, 16, '#ffb14d', { speed: 5, up: 5, size: 0.17, life: 0.35 });
+    this.burst(x, y + 0.3, z, 16, '#ffb14d', { speed: 5, up: 5, size: 0.17, life: 0.35, glow: true });
     this.burst(x, y + 0.2, z, 18, '#4b3a2c', { speed: 4, up: 6, size: 0.12, life: 0.9 });
     this.burst(x, y + 0.4, z, 12, '#77716c', { speed: 1.6, up: 1.6, size: 0.34, life: 1.5, float: true });
     this.stain(x, z, 1.3, '#2e251f');

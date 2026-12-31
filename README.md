@@ -16,3 +16,5 @@ npm run build   # one self-contained page in dist/index.html
 - `src/ui`, `src/main.ts`: touch, panels and sound.
 
 **Controls:** tap a trooper, then tap where to go. Drag to look around, pinch or scroll to zoom. With the engineer, tap a damaged wall to rebuild it. On a keyboard: 1 to 4 pick a trooper, A picks all, G throws a grenade, Space pauses.
+
+The opening screen lets you pick the time of day and the weather. Darkness, fog and blizzards shorten how far the squad sees; fires and high ground help.

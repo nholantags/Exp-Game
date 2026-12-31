@@ -2,13 +2,26 @@ import * as THREE from 'three';
 import * as C from '../sim/config';
 import { H, W, type Pt } from '../sim/grid';
 import { CORE } from '../sim/map';
-import { alive, dropZone, type GameEvent, type State, type Unit } from '../sim/sim';
+import { alive, dropZone, flightOf, isSeen, sightOf, type GameEvent, type State, type Unit } from '../sim/sim';
 import { Effects } from './fx';
 import { buildGround, heightAt } from './ground';
 import * as M from './models';
 
 const MAX_BUGS = 260, MAX_BODIES = 90, ACCENT = '#ff5b34', SUPPLY = '#59d3e6';
 const Y = new THREE.Vector3(0, 1, 0);
+
+/** Light and colour for each hour. */
+const SKY: Record<C.TimeOfDay, { sky: string; sun: string; power: number; from: [number, number, number]; fill: [string, string, number]; dark: number; lamp: string }> = {
+  dawn: { sky: '#c9a9a6', sun: '#ffb08a', power: 2.3, from: [44, 13, 26], fill: ['#d9c4d6', '#6e5a55', 1.25], dark: 0.66, lamp: '#000000' },
+  day: { sky: '#aab6c2', sun: '#ffd3a1', power: 2.7, from: [-4, 19, 32], fill: ['#d3e2f2', '#79614c', 1.5], dark: 0.75, lamp: '#000000' },
+  dusk: { sky: '#6d5f7c', sun: '#ff8a4f', power: 2.1, from: [-18, 11, 24], fill: ['#9c9cc8', '#64505a', 1.5], dark: 0.58, lamp: '#0d0a06' },
+  night: { sky: '#10182a', sun: '#8fb2ff', power: 0.75, from: [8, 24, 24], fill: ['#3f5688', '#1a1c26', 0.62], dark: 0.34, lamp: '#6a5234' },
+};
+/** Falling snow and how far off the haze starts. */
+const AIR: Record<C.Weather, { flakes: number; fall: number; drift: number; haze: number; end: number }> = {
+  clear: { flakes: 160, fall: 0.8, drift: 0.4, haze: 1.15, end: 2.9 }, snow: { flakes: 800, fall: 1.6, drift: 0.9, haze: 1.05, end: 2.4 },
+  fog: { flakes: 60, fall: 0.5, drift: 0.3, haze: 0.6, end: 1.6 }, blizzard: { flakes: 1500, fall: 4, drift: 11, haze: 0.65, end: 1.75 },
+};
 
 interface Figure { root: THREE.Group; legs: THREE.Mesh[]; body: THREE.Mesh; ring: THREE.Mesh; stride: number; fallen: number }
 
@@ -36,6 +49,11 @@ export class World {
   private goals: THREE.Mesh[] = [];
   private beacon = new THREE.Mesh(new THREE.IcosahedronGeometry(0.1, 1), new THREE.MeshBasicMaterial({ color: ACCENT }));
   private snow: THREE.Points;
+  private sun = new THREE.DirectionalLight();
+  private fill = new THREE.HemisphereLight();
+  private blaze = [0, 1].map(() => new THREE.PointLight('#ff8a3c', 0, 11, 1.3));
+  private look = '';
+  private air = AIR.clear;
   private smooth = new Map<number, { x: number; y: number; f: number }>();
   private clock = 0;
   private m = new THREE.Matrix4();
@@ -48,14 +66,13 @@ export class World {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     const s = this.scene;
-    s.background = new THREE.Color('#aab6c2');
+    s.background = new THREE.Color();
     s.fog = new THREE.Fog('#aab6c2', 40, 100);
-    s.add(new THREE.HemisphereLight('#d3e2f2', '#79614c', 1.5));
-    const sun = new THREE.DirectionalLight('#ffd3a1', 2.7);
-    sun.position.set(-4, 19, 32); sun.target.position.set(20, 0, 10);
+    const sun = this.sun;
+    sun.target.position.set(20, 0, 10);
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.04;
-    Object.assign(sun.shadow.camera, { left: -28, right: 28, top: 20, bottom: -20, near: 1, far: 80 });
-    s.add(sun, sun.target, buildGround(), this.fx.group);
+    Object.assign(sun.shadow.camera, { left: -28, right: 28, top: 20, bottom: -20, near: 1, far: 90 });
+    s.add(this.fill, ...this.blaze, sun, sun.target, buildGround(), this.fx.group);
 
     const base = new THREE.Mesh(M.baseGeometry(), M.paint);
     base.position.set(CORE.x, heightAt(CORE.x, CORE.y), CORE.y);
@@ -88,11 +105,27 @@ export class World {
       far.setMatrixAt(i, this.m.compose(new THREE.Vector3(x, heightAt(x, y) - 0.05, y), this.q.setFromAxisAngle(Y, a * 3), new THREE.Vector3().setScalar(0.9 + (i % 5) * 0.16)));
     }
     far.count = 90;
-    const flakes = new Float32Array(700 * 3).map((_, i) => Math.random() * (i % 3 === 1 ? 14 : 44));
+    const flakes = new Float32Array(1500 * 3).map((_, i) => Math.random() * (i % 3 === 1 ? 14 : 44));
     const fg = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(flakes, 3));
-    this.snow = new THREE.Points(fg, new THREE.PointsMaterial({ color: '#fff', size: 0.075, transparent: true, opacity: 0.85 }));
+    this.snow = new THREE.Points(fg, new THREE.PointsMaterial({ color: '#fff', size: 0.1, transparent: true, opacity: 0.85 }));
     this.snow.frustumCulled = false;
     s.add(this.snow);
+  }
+
+  /** Sets the light and weather, when they change. */
+  private setSky(s: State) {
+    if (this.look === s.time + s.weather) return;
+    this.look = s.time + s.weather;
+    const k = SKY[s.time], grey = s.weather === 'fog' || s.weather === 'blizzard';
+    this.air = AIR[s.weather];
+    const sky = new THREE.Color(k.sky);
+    (this.scene.background as THREE.Color).copy(sky); this.scene.fog!.color.copy(sky);
+    this.sun.color.set(k.sun); this.sun.intensity = k.power * (grey ? 0.55 : 1); this.sun.position.set(...k.from);
+    this.fill.color.set(k.fill[0]); this.fill.groundColor.set(k.fill[1]); this.fill.intensity = k.fill[2] * (grey ? 1.2 : 1);
+    this.fx.daylight = { dawn: 0.8, day: 1, dusk: 0.6, night: 0.3 }[s.time];
+    M.sight.dark.value = k.dark; M.sight.lamp.value.set(k.lamp);
+    this.snow.geometry.setDrawRange(0, this.air.flakes);
+    (this.snow.material as THREE.PointsMaterial).opacity = s.time === 'night' ? 0.5 : 0.85;
   }
 
   /** Clears everything left over from an earlier stage. */
@@ -133,9 +166,10 @@ export class World {
       if (e.kind === 'shot') {
         const d = Math.hypot(e.to.x - e.from.x, e.to.y - e.from.y) || 1, ux = (e.to.x - e.from.x) / d, uy = (e.to.y - e.from.y) / d;
         const a = new THREE.Vector3(e.from.x + ux * 0.75, heightAt(e.from.x, e.from.y) + 0.8, e.from.y + uy * 0.75), b = new THREE.Vector3(e.to.x, heightAt(e.to.x, e.to.y) + (e.hit ? 0.45 : 0.05), e.to.y);
-        fx.tracer(a, b);
+        fx.tracer(a, b, e.heavy);
         fx.burst(b.x, b.y, b.z, 3, e.hit ? '#9ccf3f' : '#dfe6ea', { speed: 1.6, up: 1.8, size: 0.06, life: 0.35 });
       } else if (e.kind === 'blast') fx.blast(e.at.x, e.at.y);
+      else if (e.kind === 'mortar') { const y = heightAt(e.from.x, e.from.y); fx.burst(e.from.x + 0.3, y + 1, e.from.y, 10, '#d8d4cc', { speed: 1.2, up: 2.4, size: 0.2, life: 0.8, float: true }); }
       else if (e.kind === 'bugDied') {
         const y = heightAt(e.at.x, e.at.y);
         fx.burst(e.at.x, y + 0.4, e.at.y, 9, '#93c53a', { speed: 2.4, up: 3, size: 0.1, life: 0.7 });
@@ -153,6 +187,8 @@ export class World {
 
   draw(s: State, selected: number[], dt: number, running: boolean) {
     this.clock += dt;
+    this.setSky(s);
+    this.drawSight(s, dt, running);
     const move = running ? dt : 0;
     this.drawUnits(s, selected, move);
     this.drawBugs(s, move);
@@ -161,13 +197,31 @@ export class World {
     this.fx.update(move);
     const flakes = this.snow.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < flakes.count; i++) {
-      flakes.setY(i, (flakes.getY(i) + 14 - dt * (1.1 + (i % 5) * 0.2)) % 14);
-      flakes.setX(i, (flakes.getX(i) + dt * 0.7) % 44);
+      flakes.setY(i, (flakes.getY(i) + 14 - dt * this.air.fall * (1 + (i % 5) * 0.2)) % 14);
+      flakes.setX(i, (flakes.getX(i) + dt * this.air.drift * (1 + (i % 3) * 0.2)) % 44);
     }
     flakes.needsUpdate = true;
     this.snow.position.set(this.focus.x - 22, 0, this.focus.y - 20);
     this.aim();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Lights up what the squad can see, and keeps the fires burning. */
+  private drawSight(s: State, dt: number, running: boolean) {
+    const spots = M.sight.spots.value;
+    let n = 0;
+    const add = (x: number, y: number, r: number) => { if (n < spots.length) spots[n++].set(x, y, r); };
+    for (const u of s.units) if (alive(u)) { const v = this.smooth.get(u.id) ?? u; add(v.x, v.y, sightOf(s, u)); }
+    add(CORE.x, CORE.y, 4.5);
+    for (const f of s.fires) add(f.x, f.y, C.FIRE.light);
+    while (n < spots.length) spots[n++].z = 0;
+    const biggest = [...s.fires].sort((a, b) => b.left - a.left);
+    this.blaze.forEach((l, i) => {
+      const f = biggest[i];
+      l.intensity = f ? Math.min(1, f.left) * (13 + Math.sin(this.clock * 17 + i * 3) * 3) : 0;
+      if (f) l.position.set(f.x, heightAt(f.x, f.y) + 1.3, f.y);
+    });
+    if (running) for (const f of s.fires) if (Math.random() < dt * 55) this.fx.flame(f.x, f.y, f.left > C.FIRE.crater || s.props.some((p) => p.x === f.x && p.y === f.y));
   }
 
   private follow(id: number, p: Pt, facing: number, dt: number) {
@@ -196,7 +250,7 @@ export class World {
       fig.rotation.set(0, -v.f, 0); fig.rotateZ(f.fallen * 1.5); fig.position.y = f.fallen * 0.15;
       f.ring.visible = alive(u) && selected.includes(u.id);
       f.ring.position.y = 0.05;
-      if (u.repairing && dt && Math.random() < 0.35) this.fx.burst(v.x + Math.cos(u.facing) * 0.9, heightAt(v.x, v.y) + 0.6, v.y + Math.sin(u.facing) * 0.9, 2, '#ffe08a', { speed: 1.4, up: 1.8, size: 0.05, life: 0.3 });
+      if (u.repairing && dt && Math.random() < 0.35) this.fx.burst(v.x + Math.cos(u.facing) * 0.9, heightAt(v.x, v.y) + 0.6, v.y + Math.sin(u.facing) * 0.9, 2, '#ffe08a', { speed: 1.4, up: 1.8, size: 0.05, life: 0.3, glow: true });
       if (f.ring.visible && u.path.length) {
         let a: Pt = v;
         for (const p of u.path) { line.push(a.x, heightAt(a.x, a.y) + 0.15, a.y, p.x, heightAt(p.x, p.y) + 0.15, p.y); a = p; }
@@ -212,7 +266,7 @@ export class World {
   private drawBugs(s: State, dt: number) {
     const n = [0, 0], up = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
     for (const b of s.bugs) {
-      if (b.delay > 0) continue;
+      if (b.delay > 0 || !isSeen(s, b)) continue;
       const v = this.follow(b.id, b, b.facing, dt), pose = Math.floor(s.t * 9 + b.id * 0.37) % 2;
       if (n[pose] >= MAX_BUGS) continue;
       const bob = Math.sin(s.t * 18 + b.id) * 0.03;
@@ -254,7 +308,7 @@ export class World {
       (this.marker.material as THREE.MeshBasicMaterial).opacity = 1 - pulse * 0.8;
     }
     // The ship flies in before a drop and leaves after it.
-    const since = s.t - (s.nextDrop - C.DROP.every), leaving = s.drops > 0 && since < 5;
+    const since = s.t - (s.nextDrop - C.DROP.every * C.WEATHER[s.weather].drops), leaving = s.drops > 0 && since < 5;
     this.ship.visible = coming || leaving;
     if (coming) { const k = Math.max(0, wait / C.DROP.warning); this.ship.position.set(at.x - 32 * k * k, ground + 1.7 + 7 * k, at.y); this.ship.rotation.set(0, 0, 0.12 * k); }
     else if (leaving) { const z = dropZone({ ...s, drops: s.drops - 1 }), k = since / 5; this.ship.position.set(z.x - 36 * k * k, heightAt(z.x, z.y) + 1.7 + 9 * k, z.y); this.ship.rotation.set(0, Math.PI * Math.min(1, k * 2), 0.12); }
@@ -271,8 +325,8 @@ export class World {
       const g = s.grenades[i];
       mesh.visible = !!g;
       if (!g) return;
-      const k = Math.min(1, g.t / C.GRENADE.flight), x = g.fromX + (g.x - g.fromX) * k, y = g.fromY + (g.y - g.fromY) * k;
-      mesh.position.set(x, heightAt(x, y) + 0.9 * (1 - k) + Math.sin(k * Math.PI) * 2, y);
+      const k = Math.min(1, g.t / flightOf(g)), x = g.fromX + (g.x - g.fromX) * k, y = g.fromY + (g.y - g.fromY) * k;
+      mesh.position.set(x, heightAt(x, y) + 0.9 * (1 - k) + Math.sin(k * Math.PI) * (g.shell ? 9 : 2), y); mesh.scale.setScalar(g.shell ? 1.7 : 1);
     });
   }
 
@@ -298,14 +352,15 @@ export class World {
     this.camera.position.set(this.focus.x + n(), Math.sin(pitch) * d + n(), this.focus.y + Math.cos(pitch) * d);
     this.camera.lookAt(this.focus.x, 0, this.focus.y);
     const fog = this.scene.fog as THREE.Fog;
-    fog.near = d * 1.15; fog.far = d * 2.4 + 20;
+    fog.near = d * this.air.haze; fog.far = d * this.air.end;
     this.camera.updateMatrixWorld();
   }
   /** The spot on the ground under a point on the screen. */
-  pick(px: number, py: number): Pt {
+  pick(px: number, py: number, exact = false): Pt {
     const el = this.renderer.domElement, ray = new THREE.Raycaster(), out = new THREE.Vector3();
     ray.setFromCamera(new THREE.Vector2((px / el.clientWidth) * 2 - 1, 1 - (py / el.clientHeight) * 2), this.camera);
-    ray.ray.intersectPlane(new THREE.Plane(Y, 0), out);
+    // Hills and trenches shift the spot a little, so settle on the real ground height.
+    for (let k = 0, h = 0; k < (exact ? 4 : 1); k++, h = heightAt(out.x, out.z)) ray.ray.intersectPlane(new THREE.Plane(Y, -h), out);
     return { x: out.x, y: out.z };
   }
   /** Where a spot on the battlefield appears on the screen. */

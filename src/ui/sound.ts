@@ -44,6 +44,8 @@ export class Sound {
     });
   }
   shot() { this.hiss('shot', 0.05, 'bandpass', 2400, 500, 0.09, 0.16); }
+  crack() { this.hiss('crack', 0.1, 'highpass', 1800, 300, 0.35, 0.3); }
+  thump() { this.hiss('thump', 0.1, 'lowpass', 420, 60, 0.3, 0.6); }
   blast() { this.hiss('blast', 0.05, 'lowpass', 900, 50, 0.9, 0.6); }
   squish() { this.hiss('squish', 0.08, 'bandpass', 900, 200, 0.14, 0.14); }
   crash() { this.hiss('crash', 0.1, 'lowpass', 1500, 120, 0.4, 0.3); }

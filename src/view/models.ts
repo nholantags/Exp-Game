@@ -1,8 +1,35 @@
 import * as THREE from 'three';
+import type { UnitKind } from '../sim/config';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /** One material for everything: the colours live in the shapes. */
-export const paint = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+export const paint = lit(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+
+/** Where the squad and fires can see: x, z, radius. Shared by every material passed through `lit`. */
+export const sight = { spots: { value: Array.from({ length: 16 }, () => new THREE.Vector3(0, 0, 0)) }, dark: { value: 0.75 }, lamp: { value: new THREE.Color(0) } };
+
+/** Dims whatever the squad cannot see, and adds lamplight to what it can. */
+export function lit<T extends THREE.Material>(m: T): T {
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.spots = sight.spots; sh.uniforms.dark = sight.dark; sh.uniforms.lamp = sight.lamp;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vSpot;').replace('#include <project_vertex>', `#include <project_vertex>
+      vec4 spotAt = vec4(transformed, 1.0);
+      #ifdef USE_INSTANCING
+        spotAt = instanceMatrix * spotAt;
+      #endif
+      vSpot = (modelMatrix * spotAt).xz;`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vSpot;\nuniform vec3 spots[16];\nuniform float dark;\nuniform vec3 lamp;').replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      float seen = 0.0, near = 0.0;
+      for (int i = 0; i < 16; i++) if (spots[i].z > 0.0) {
+        float d = distance(vSpot, spots[i].xy) / spots[i].z;
+        seen = max(seen, 1.0 - smoothstep(0.86, 1.02, d));
+        near = max(near, 1.0 - smoothstep(0.0, 1.0, d));
+      }
+      totalEmissiveRadiance += diffuseColor.rgb * lamp * near;
+      diffuseColor.rgb *= mix(dark, 1.0, seen);`);
+  };
+  return m;
+}
 
 type V3 = [number, number, number];
 interface Part { g: THREE.BufferGeometry; c: string; p?: V3; r?: V3; s?: V3 }
@@ -21,8 +48,8 @@ function build(parts: Part[]): THREE.BufferGeometry {
 }
 
 /** Everything faces +x. */
-export function trooperParts(kind: 'rifleman' | 'engineer') {
-  const suit = kind === 'engineer' ? '#c9782f' : '#5f7360', plate = kind === 'engineer' ? '#f0b765' : '#c3cfc0', dark = '#23282b', steel = '#4a5155';
+export function trooperParts(kind: UnitKind) {
+  const [suit, plate] = { rifleman: ['#5f7360', '#c3cfc0'], engineer: ['#c9782f', '#f0b765'], sniper: ['#aebbc4', '#f3f6f7'], bombardier: ['#3f5a78', '#8fb0cc'] }[kind], dark = '#23282b', steel = '#4a5155';
   const body: Part[] = [
     { g: box(0.3, 0.36, 0.42), c: suit, p: [0, 0.68, 0] },
     { g: box(0.14, 0.28, 0.4), c: plate, p: [0.13, 0.72, 0] },
@@ -38,6 +65,19 @@ export function trooperParts(kind: 'rifleman' | 'engineer') {
     { g: box(0.62, 0.1, 0.07), c: steel, p: [0.4, 0.69, 0.06] },
     { g: box(0.09, 0.17, 0.05), c: dark, p: [0.34, 0.58, 0.06] },
     { g: box(0.16, 0.06, 0.05), c: dark, p: [0.3, 0.78, 0.06] });
+  else if (kind === 'sniper') body.push(
+    { g: box(1.15, 0.07, 0.06), c: steel, p: [0.58, 0.71, 0.06] },
+    { g: rod(0.045, 0.045, 0.24), c: dark, p: [0.36, 0.81, 0.06], r: [0, 0, 1.57] },
+    { g: box(0.22, 0.15, 0.06), c: '#c9b48c', p: [0.1, 0.68, 0.06] },
+    { g: new THREE.ConeGeometry(0.24, 0.5, 6), c: suit, p: [-0.16, 0.98, 0], r: [0, 0, -0.35] });
+  else if (kind === 'bombardier') body.push(
+    { g: rod(0.1, 0.12, 0.85, 8), c: steel, p: [0.55, 0.45, 0], r: [0, 0, -0.55] },
+    { g: rod(0.085, 0.085, 0.03, 8), c: '#121517', p: [0.78, 0.82, 0], r: [0, 0, -0.55] },
+    { g: rod(0.2, 0.22, 0.07, 8), c: dark, p: [0.33, 0.06, 0] },
+    { g: box(0.05, 0.6, 0.05), c: dark, p: [0.72, 0.28, 0.16], r: [0.35, 0, 0.3] },
+    { g: box(0.05, 0.6, 0.05), c: dark, p: [0.72, 0.28, -0.16], r: [-0.35, 0, 0.3] },
+    { g: rod(0.07, 0.07, 0.36), c: '#d9b25a', p: [-0.4, 0.8, 0.1] },
+    { g: rod(0.07, 0.07, 0.36), c: '#d9b25a', p: [-0.4, 0.8, -0.1] });
   else body.push(
     { g: box(0.42, 0.13, 0.1), c: steel, p: [0.34, 0.68, 0.06] },
     { g: rod(0.07, 0.07, 0.4), c: '#d9d4c4', p: [-0.4, 0.76, 0.1] },

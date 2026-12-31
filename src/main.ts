@@ -3,7 +3,7 @@ import * as C from './sim/config';
 import { H, W, dist, idx, type Pt } from './sim/grid';
 import { CORE, GROUND } from './sim/map';
 import { decode, encode } from './sim/save';
-import { alive, dropZone, newGame, orderClear, orderGrenade, orderMove, orderRepair, startFight, step, timeLeft, type GameEvent, type State } from './sim/sim';
+import { alive, dropZone, isSeen, newGame, orderClear, orderGrenade, orderMortar, orderMove, orderRepair, startFight, step, timeLeft, type GameEvent, type State, type Unit } from './sim/sim';
 import { listen } from './ui/input';
 import { Sound } from './ui/sound';
 import { World } from './view/world';
@@ -22,7 +22,23 @@ let selected: number[] = [1], armed = false, hinted = new Set<string>();
 
 // ---- panels ----------------------------------------------------------------------------------------
 
-function panel(o: { title: string; text: string; main: string; alt?: string; list?: [string, string][]; held?: boolean }) {
+const TIMES: [C.TimeOfDay, string][] = [['dawn', 'Dawn'], ['day', 'Day'], ['dusk', 'Dusk'], ['night', 'Night']];
+const SKIES: [C.Weather, string][] = [['clear', 'Clear'], ['snow', 'Snow'], ['fog', 'Fog'], ['blizzard', 'Blizzard']];
+let time: C.TimeOfDay = 'day', weather: C.Weather = 'clear';
+/** One row of choices; picking one shows it on the field behind the panel. */
+function choices<T extends string>(id: string, list: [T, string][], now: () => T, set: (v: T) => void) {
+  const draw = () => $(id).replaceChildren(...list.map(([v, label]) => {
+    const b = document.createElement('button');
+    b.textContent = label; b.setAttribute('aria-pressed', `${v === now()}`);
+    b.onclick = () => { set(v); s.time = time; s.weather = weather; draw(); };
+    return b;
+  }));
+  draw();
+}
+const fresh = () => newGame(Date.now() % 1e9, time, weather);
+
+function panel(o: { title: string; text: string; main: string; alt?: string; list?: [string, string][]; held?: boolean; pick?: boolean }) {
+  $('picks').hidden = !o.pick;
   $('ptitle').textContent = o.title; $('ptext').textContent = o.text;
   $('main').textContent = o.main; $('alt').textContent = o.alt ?? ''; $('alt').hidden = !o.alt;
   $('plist').replaceChildren(...(o.list ?? []).map(([k, v]) => { const li = document.createElement('li'), b = document.createElement('b'); b.textContent = v; li.append(k, b); return li; }));
@@ -42,11 +58,18 @@ function begin(state: State) {
   $('panel').hidden = true; $('hud').hidden = false;
   if (s.phase === 'deploy') toast('Tap a trooper, then tap where to place them. Press Start when ready.', false, 12);
 }
-const saved = decode(store.read());
-world.reset(saved ?? s);
-panel(saved
-  ? { title: 'Last Drop', text: 'Your stage is saved exactly where you left it.', main: 'Continue', alt: 'Start over' }
-  : { title: 'Last Drop', text: 'Hold the trench line for four minutes. Ammo runs out, walls break, and the drop ship only comes so often.', main: 'Deploy the squad' });
+let saved = decode(store.read());
+if (saved) s = saved;
+/** The opening screen, with the hour and weather to choose from. */
+function title() {
+  screen = 'title'; saved = null; armed = false; $('hud').hidden = true;
+  s = fresh(); world.reset(s);
+  panel({ title: 'Last Drop', text: 'Hold the trench line for four minutes. Ammo runs out, walls break, and the drop ship only comes so often.', main: 'Deploy the squad', pick: true });
+}
+choices('times', TIMES, () => time, (v) => { time = v; });
+choices('skies', SKIES, () => weather, (v) => { weather = v; });
+if (saved) { world.reset(saved); panel({ title: 'Last Drop', text: 'Your stage is saved exactly where you left it.', main: 'Continue', alt: 'Start over' }); }
+else title();
 
 function pause() {
   if (screen !== 'play' || s.phase !== 'fight') { save(); return; }
@@ -66,9 +89,9 @@ function finish() {
 }
 $('main').onclick = () => {
   sound.wake();
-  if (screen === 'title') begin(saved ?? s); else if (screen === 'paused') resume(); else begin(newGame(Date.now() % 1e9));
+  if (screen === 'title') begin(saved ?? s); else if (screen === 'paused') resume(); else title();
 };
-$('alt').onclick = () => { sound.wake(); store.write(null); begin(newGame(Date.now() % 1e9)); };
+$('alt').onclick = () => { sound.wake(); store.write(null); title(); };
 $('pause').onclick = () => (screen === 'paused' ? resume() : pause());
 $('sound').onclick = () => { sound.on = !sound.on; $('sound').setAttribute('aria-pressed', `${sound.on}`); };
 $('go').onclick = () => { startFight(s); save(); toast('They come from the east. Hold until the clock runs out.', false, 5); };
@@ -77,18 +100,20 @@ $('grenade').onclick = () => { setArmed(!armed); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 addEventListener('pagehide', pause);
 
-function setArmed(on: boolean) { armed = on; if (on) toast('Tap where to throw the grenade.'); }
-const thrower = () => s.units.find((u) => selected.includes(u.id) && alive(u) && u.grenades >= 1);
+function setArmed(on: boolean) { armed = on; if (on) toast(thrower()?.kind === 'bombardier' ? 'Tap where to drop the shell. It needs some distance.' : 'Tap where to throw the grenade.'); }
+const charges = (u: Unit) => (u.kind === 'bombardier' ? Math.floor(u.ammo) : u.grenades);
+const thrower = () => { const own = s.units.filter((u) => selected.includes(u.id) && alive(u) && charges(u) >= 1); return own.find((u) => u.grenades >= 1) ?? own[0]; };
 
 // ---- taps and keys ---------------------------------------------------------------------------------
 
 listen(field, world, (x, y) => {
   if (screen !== 'play' && screen !== 'paused') return;
   const near = (p: Pt, r: number, lift = 0.4) => dist(world.project(p, lift), { x, y }) < r;
-  const at = world.pick(x, y);
+  const at = world.pick(x, y, true);
   if (armed) {
     const u = thrower();
-    if (u) { orderGrenade(s, u.id, at); sound.order(); $('toast').className = ''; }
+    if (u?.kind === 'bombardier' && dist(u, at) < C.MORTAR.min) { toast('Too close for the mortar.', true); armed = false; return; }
+    if (u) { (u.kind === 'bombardier' ? orderMortar : orderGrenade)(s, u.id, at); sound.order(); $('toast').className = ''; }
     armed = false;
     return;
   }
@@ -113,7 +138,7 @@ listen(field, world, (x, y) => {
 addEventListener('keydown', (e) => {
   if (screen === 'title' || screen === 'over') return;
   const k = e.key.toLowerCase();
-  if (k >= '1' && k <= '4') choose(Number(k));
+  if (k >= '1' && k <= '5') choose(Number(k));
   else if (k === 'a') $('all').click();
   else if (k === 'g' && thrower()) setArmed(true);
   else if (k === 'escape') armed = false;
@@ -155,21 +180,22 @@ function readouts() {
   $('basebar').style.width = `${(s.core / C.CORE_HP) * 100}%`;
   $('basebar').style.background = s.core < C.CORE_HP * 0.35 ? 'var(--flare)' : '';
   $('go').hidden = s.phase !== 'deploy';
-  const g = $<HTMLButtonElement>('grenade'), n = s.units.filter((u) => selected.includes(u.id) && alive(u)).reduce((a, u) => a + u.grenades, 0);
-  g.hidden = s.phase === 'deploy'; g.disabled = n < 1; g.className = armed ? 'armed' : ''; text(g, `Grenade ${n}`);
+  const g = $<HTMLButtonElement>('grenade'), by = thrower(), shells = by?.kind === 'bombardier' || (!by && selected.length === 1 && s.units[selected[0] - 1].kind === 'bombardier');
+  const n = shells ? Math.floor(by?.ammo ?? 0) : s.units.filter((u) => selected.includes(u.id) && alive(u)).reduce((a, u) => a + u.grenades, 0);
+  g.hidden = s.phase === 'deploy'; g.disabled = n < 1; g.className = armed ? 'armed' : ''; text(g, `${shells ? 'Mortar' : 'Grenade'} ${n}`);
   const playing = screen === 'play' || screen === 'paused';
   $('tags').hidden = !playing;
   s.units.forEach((u, i) => {
     const c = cards[i], def = C.UNIT[u.kind], up = alive(u);
     c.b.className = `card${selected.includes(u.id) && up ? ' sel' : ''}${up ? '' : ' down'}${u.ammo < def.ammo * 0.25 ? ' low' : ''}${u.hp < def.hp * 0.35 ? ' hurt' : ''}`;
     text(c.am, up ? `${Math.floor(u.ammo)}` : 'Down');
-    text(c.ex, u.kind === 'engineer' ? `${Math.ceil(u.materials)} mat` : `${u.grenades} gr`);
+    text(c.ex, u.kind === 'engineer' ? `${Math.ceil(u.materials)} mat` : u.kind === 'rifleman' ? `${u.grenades} gr` : u.kind === 'sniper' ? 'Sniper' : 'Mortar');
     c.hp.style.width = c.bars[0].style.width = `${(u.hp / def.hp) * 100}%`;
     c.bars[1].style.width = `${(u.ammo / def.ammo) * 100}%`;
     const p = world.project(u, 1.65);
     c.t.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px)`;
     c.t.hidden = !up;
-    const note = u.ammo < 1 ? 'No ammo' : u.kind === 'engineer' && u.materials < 1 ? 'No materials' : '';
+    const note = u.ammo < 1 ? (u.kind === 'bombardier' ? 'No shells' : 'No ammo') : u.kind === 'engineer' && u.materials < 1 ? 'No materials' : '';
     text(c.note, note); c.note.hidden = !note;
   });
 
@@ -180,7 +206,8 @@ function readouts() {
   const dot = (p: Pt, c: string, r: number) => { pen.fillStyle = c; pen.fillRect((p.x + 0.5) * q - r / 2, (p.y + 0.5) * q - r / 2, r, r); };
   for (const w of s.walls) dot(w, w.hp > 0 ? '#1d2322' : '#ff5b34', q);
   dot(CORE, '#1d2322', 13);
-  for (const b of s.bugs) if (b.delay <= 0) dot(b, '#c22f10', 4);
+  for (const b of s.bugs) if (b.delay <= 0 && isSeen(s, b)) dot(b, '#c22f10', 4);
+  for (const f of s.fires) dot(f, '#ff8a1f', 6);
   for (const c of s.crates) dot(c, '#0b93ab', 8);
   if (s.phase === 'fight' && wait <= C.DROP.warning && Math.floor(performance.now() / 250) % 2) dot(dropZone(s), '#0b93ab', 9);
   for (const u of s.units) if (alive(u)) { dot(u, '#1d2322', 8); dot(u, '#fff', 5); }
@@ -191,8 +218,9 @@ function readouts() {
 
 function react(events: GameEvent[]) {
   for (const e of events) {
-    if (e.kind === 'shot') sound.shot();
-    else if (e.kind === 'blast') sound.blast();
+    if (e.kind === 'shot') { if (e.heavy) sound.crack(); else sound.shot(); }
+    else if (e.kind === 'mortar') sound.thump();
+    else if (e.kind === 'blast') { sound.blast(); if (e.shell && s.fires.some((f) => f.left > C.FIRE.crater)) once('fire', 'Fire spreads and burns everyone, including your squad.'); }
     else if (e.kind === 'bugDied') sound.squish();
     else if (e.kind === 'propDown') sound.crash();
     else if (e.kind === 'wallDown') { sound.crash(); once('wall', 'A wall is down. Select Tull, then tap the gap to rebuild it.'); }

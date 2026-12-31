@@ -1,6 +1,6 @@
 import { H, W, dist, idx, type Pt } from './grid';
 
-export type Ground = 'snow' | 'mud' | 'trench';
+export type Ground = 'snow' | 'mud' | 'trench' | 'hill';
 export type PropKind = 'tree' | 'wreck' | 'crates';
 
 export const CORE: Pt = { x: 5, y: 11 };
@@ -9,6 +9,9 @@ export const CORE_TILES: Pt[] = [-1, 0, 1].flatMap((dy) => [-1, 0, 1].map((dx) =
 export const DROP_ZONES: Pt[] = [{ x: 15, y: 7 }, { x: 16, y: 15 }];
 /** Troopers can be placed anywhere left of this column before the fight. */
 export const DEPLOY_LIMIT = 22;
+
+/** High ground behind the front trench: longer sight and range, but no cover. */
+export const HILLS: Pt[] = [{ x: 17, y: 6 }, { x: 17, y: 13 }];
 
 export const GROUND: Ground[] = Array(W * H).fill('snow');
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -25,6 +28,8 @@ for (const line of [11, 19]) {
 }
 for (let x = 8; x < 20; x++) dig(x, 11);
 for (let x = 12; x < 20; x++) dig(x, 4);
+
+for (const h of HILLS) for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) GROUND[idx(h.x + dx, h.y + dy)] = 'hill';
 
 export const WALLS: Pt[] = [];
 for (let y = 1; y < 21; y++) if (![6, 7, 14, 15].includes(y)) WALLS.push({ x: 23, y });
