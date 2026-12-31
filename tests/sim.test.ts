@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as C from '../src/sim/config';
 import { dist, findPath, idx } from '../src/sim/grid';
+import { play } from './bot';
 import { decode, encode } from '../src/sim/save';
 import { newGame, orderClear, isSeen, orderGrenade, orderMortar, orderMove, orderRepair, startFight, step, type Bug, type State } from '../src/sim/sim';
 
@@ -153,7 +154,7 @@ describe('base and supplies', () => {
 });
 
 describe('ending', () => {
-  it('is won when the countdown ends', () => { const s = quiet(); s.t = C.STAGE_SECONDS - 0.1; run(s, 1); expect(s.phase).toBe('won'); });
+  it('is won when the countdown ends', () => { const s = quiet(); s.t = s.rules.seconds - 0.1; run(s, 1); expect(s.phase).toBe('won'); });
   it('is lost when the base falls', () => { const s = quiet(); s.core = 0; run(s, 0.1); expect(s.phase).toBe('lost'); });
   it('is lost when the squad is down', () => { const s = quiet(); s.units.forEach((u) => { u.hp = 0; }); run(s, 0.1); expect(s.phase).toBe('lost'); });
 });
@@ -167,34 +168,10 @@ describe('saving', () => {
   it('rejects damaged, old or finished saves', () => {
     expect(decode(null)).toBeNull(); expect(decode('{oops')).toBeNull(); expect(decode('null')).toBeNull();
     expect(decode('{"version":1,"phase":"fight"}')).toBeNull();
-    expect(decode(encode({ ...newGame(), version: 1 as 2 }))).toBeNull();
+    expect(decode(encode({ ...newGame(), version: 2 as 3 }))).toBeNull();
     expect(decode(encode({ ...newGame(), phase: 'won' }))).toBeNull();
   });
 });
-
-/** A plain but sensible player: fetches supplies when short, patches walls, grenades groups. */
-export function play(seed: number, active: boolean, time: C.TimeOfDay = 'day', weather: C.Weather = 'clear'): State {
-  const s = newGame(seed, time, weather); startFight(s);
-  const posts = C.SQUAD.map((q) => ({ x: q.x, y: q.y }));
-  while (s.phase === 'fight') {
-    run(s, 0.5);
-    if (!active) continue;
-    let fetching = s.units.some((u) => u.hp > 0 && u.order?.kind === 'move' && s.crates.some((c) => dist(u.path[u.path.length - 1] ?? u, c) < 1.5));
-    for (const u of s.units) {
-      if (u.hp <= 0 || u.path.length) continue;
-      const crate = s.crates.filter((c) => (u.kind === 'engineer' ? c.materials > 0 : c.ammo > 6)).sort((a, b) => dist(a, u) - dist(b, u))[0];
-      const short = u.kind === 'engineer' ? u.materials < 20 : u.ammo < C.UNIT[u.kind].ammo * 0.45;
-      const pack = s.bugs.find((b) => dist(b, u) < 7 && dist(b, u) > 3 && s.bugs.filter((o) => dist(o, b) < 1.8).length >= 4);
-      if (u.grenades && pack) orderGrenade(s, u.id, pack);
-      else if (short && crate && !fetching) { orderMove(s, [u.id], crate); fetching = true; }
-      else if (u.kind === 'engineer') {
-        const w = s.walls.findIndex((v) => v.hp < C.WALL_HP * 0.6 && !s.bugs.some((b) => dist(b, v) < 4));
-        if (w >= 0 && u.materials > 5) { if (!u.repairing) orderRepair(s, u.id, w); }
-      } else if (dist(u, posts[u.id - 1]) > 1) orderMove(s, [u.id], posts[u.id - 1]);
-    }
-  }
-  return s;
-}
 
 describe('balance', () => {
   const seeds = Array.from({ length: 16 }, (_, k) => k + 1);

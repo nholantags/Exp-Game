@@ -1,17 +1,18 @@
 import * as C from './config';
 import { H, W, dist, distanceField, findPath, idx, inside, neighbours, openTilesNear, tileOf, tilesOnLine, type Pt } from './grid';
-import { CORE, CORE_TILES, DEPLOY_LIMIT, DROP_ZONES, GROUND, PROPS, WALLS, type PropKind } from './map';
+import { CORE, CORE_TILES, MAPS, startingPosts, type MapId, type PropKind } from './map';
 
 export type Order =
   | { kind: 'move' }
   | { kind: 'repair'; target: number | 'core' }
   | { kind: 'clear'; prop: number }
-  | { kind: 'grenade' | 'mortar'; x: number; y: number };
+  | { kind: 'revive'; id: number }
+  | { kind: 'grenade' | 'mortar' | 'sentry'; x: number; y: number };
 
 export interface Unit extends Pt {
   id: number; kind: C.UnitKind; callsign: string; hp: number;
   ammo: number; grenades: number; materials: number;
-  cooldown: number; sidearm: number; facing: number; moving: boolean; repairing: boolean;
+  cooldown: number; sidearm: number; facing: number; moving: boolean; repairing: boolean; revive: number;
   path: Pt[]; order: Order | null;
 }
 export interface Bug extends Pt { id: number; hp: number; cooldown: number; facing: number; delay: number }
@@ -19,12 +20,23 @@ export interface Wall extends Pt { hp: number }
 export interface Prop extends Pt { kind: PropKind; hp: number }
 export interface Crate extends Pt { id: number; ammo: number; grenades: number; materials: number; health: number }
 export interface Grenade extends Pt { fromX: number; fromY: number; t: number; shell: boolean }
+export interface Sentry extends Pt { id: number; hp: number; ammo: number; cooldown: number; facing: number }
 export interface Fire extends Pt { left: number }
+
+/** Everything decided before a stage starts. */
+export interface Setup {
+  map: MapId; seconds: number; base: number; growth: number; squad: C.UnitKind[]; mods: C.Mods;
+  sentries: number; strikes: number; farDrops: boolean; campaign: boolean;
+}
+export const QUICK: Setup = {
+  map: 'line', seconds: 240, base: 4, growth: 2.6, squad: ['rifleman', 'rifleman', 'sniper', 'engineer', 'bombardier'],
+  mods: { accuracy: 1, ammo: 1, dropWait: 1, dropSize: 1 }, sentries: 0, strikes: 0, farDrops: false, campaign: false,
+};
 
 /** Plain data only, so a whole stage can be saved as text. */
 export interface State {
-  version: 2; time: C.TimeOfDay; weather: C.Weather; phase: 'deploy' | 'fight' | 'won' | 'lost'; t: number; rng: number; nextId: number;
-  units: Unit[]; bugs: Bug[]; walls: Wall[]; props: Prop[]; crates: Crate[]; grenades: Grenade[]; fires: Fire[];
+  version: 3; rules: Setup; time: C.TimeOfDay; weather: C.Weather; phase: 'deploy' | 'fight' | 'won' | 'lost'; t: number; rng: number; nextId: number;
+  units: Unit[]; bugs: Bug[]; walls: Wall[]; props: Prop[]; crates: Crate[]; grenades: Grenade[]; fires: Fire[]; sentries: Sentry[]; sentriesLeft: number; strikesLeft: number;
   core: number; wave: number; nextWave: number; drops: number; nextDrop: number; kills: number;
 }
 
@@ -35,25 +47,30 @@ export type GameEvent =
   | { kind: 'blast'; at: Pt; shell: boolean }
   | { kind: 'bugDied'; at: Pt; facing: number }
   | { kind: 'bite'; at: Pt }
-  | { kind: 'unitDown'; id: number }
+  | { kind: 'unitDown' | 'unitUp'; id: number }
+  | { kind: 'sentry'; at: Pt }
+  | { kind: 'strike'; at: Pt }
   | { kind: 'wallDown' | 'propDown'; at: Pt }
   | { kind: 'crateLanded' | 'supplied'; at: Pt }
   | { kind: 'wave'; size: number };
 
-export function newGame(seed = 1, time: C.TimeOfDay = 'day', weather: C.Weather = 'clear'): State {
-  let id = 1;
+export function newStage(rules: Setup, seed = 1, time: C.TimeOfDay = 'day', weather: C.Weather = 'clear'): State {
+  const map = MAPS[rules.map], posts = startingPosts(map, rules.squad), used: Partial<Record<C.UnitKind, number>> = {};
   return {
-    version: 2, time, weather, phase: 'deploy', t: 0, rng: seed >>> 0, nextId: 100,
-    units: C.SQUAD.map((s) => {
-      const d = C.UNIT[s.kind];
-      return { id: id++, kind: s.kind, callsign: s.callsign, x: s.x, y: s.y, hp: d.hp, ammo: d.ammo, grenades: d.grenades, materials: d.materials, cooldown: 0, sidearm: 0, facing: 0, moving: false, repairing: false, path: [], order: null };
+    version: 3, rules, time, weather, phase: 'deploy', t: 0, rng: seed >>> 0, nextId: 100,
+    units: rules.squad.map((kind, i) => {
+      const d = C.UNIT[kind], n = used[kind] ?? 0;
+      used[kind] = n + 1;
+      return { id: i + 1, kind, callsign: C.CALLSIGNS[kind][n % 3], ...posts[i], hp: d.hp, ammo: Math.round(d.ammo * rules.mods.ammo), grenades: d.grenades, materials: d.materials, cooldown: 0, sidearm: 0, facing: 0, moving: false, repairing: false, revive: 0, path: [], order: null };
     }),
-    bugs: [], crates: [], grenades: [], fires: [],
-    walls: WALLS.map((w) => ({ ...w, hp: C.WALL_HP })),
-    props: PROPS.map((p) => ({ ...p, hp: C.PROP_HP[p.kind] })),
+    bugs: [], crates: [], grenades: [], fires: [], sentries: [], sentriesLeft: rules.sentries, strikesLeft: rules.strikes,
+    walls: map.walls.map((w) => ({ ...w, hp: C.WALL_HP })),
+    props: map.props.map((p) => ({ ...p, hp: C.PROP_HP[p.kind] })),
     core: C.CORE_HP, wave: 0, nextWave: C.WAVE.first, drops: 0, nextDrop: C.DROP.first, kills: 0,
   };
 }
+/** A one-off battle with the standard squad. */
+export const newGame = (seed = 1, time: C.TimeOfDay = 'day', weather: C.Weather = 'clear') => newStage(QUICK, seed, time, weather);
 
 function random(s: State): number {
   s.rng = (s.rng + 0x6d2b79f5) >>> 0;
@@ -71,22 +88,29 @@ function solidTiles(s: State): Set<number> {
   const solid = new Set(coreTiles);
   for (const w of s.walls) if (w.hp > 0) solid.add(idx(w.x, w.y));
   for (const p of s.props) if (p.hp > 0) solid.add(idx(p.x, p.y));
+  for (const g of s.sentries) if (alive(g)) solid.add(idx(g.x, g.y));
   return solid;
 }
 const propTiles = (s: State) => new Map(s.props.filter((p) => p.hp > 0).map((p) => [idx(p.x, p.y), p]));
 export const alive = (u: { hp: number }) => u.hp > 0;
-export const groundAt = (p: Pt) => { const t = tileOf(p); return GROUND[idx(t.x, t.y)]; };
-export const dropZone = (s: State): Pt => DROP_ZONES[s.drops % DROP_ZONES.length];
+export const groundAt = (s: State, p: Pt) => { const t = tileOf(p); return MAPS[s.rules.map].ground[idx(t.x, t.y)]; };
+/** Where the next crate lands. Harder stages put every other one out in the open. */
+export function dropZone(s: State): Pt {
+  const { drops: [a, b], farDrops: [c, d] } = MAPS[s.rules.map];
+  const zones = s.rules.farDrops ? [a, c, b, d] : [a, b];
+  return zones[s.drops % zones.length];
+}
+export const ammoCap = (s: State, u: Unit) => Math.round(C.UNIT[u.kind].ammo * s.rules.mods.ammo);
 /** How far a trooper sees, and the lit spots around fires and the base. */
 export function sightOf(s: State, u: Unit): number {
-  return C.UNIT[u.kind].sight * C.TIME[s.time].sight * C.WEATHER[s.weather].sight + (groundAt(u) === 'hill' ? C.HILL.sight : 0);
+  return C.UNIT[u.kind].sight * C.TIME[s.time].sight * C.WEATHER[s.weather].sight + (groundAt(s, u) === 'hill' ? C.HILL.sight : 0);
 }
 export function isSeen(s: State, p: Pt): boolean {
   return dist(p, CORE) < 4.5 || s.units.some((u) => alive(u) && dist(u, p) <= sightOf(s, u)) || s.fires.some((f) => dist(f, p) <= C.FIRE.light);
 }
-export const rangeOf = (u: Unit) => C.UNIT[u.kind].range * (groundAt(u) === 'hill' ? C.HILL.range : 1);
-const dropEvery = (s: State) => C.DROP.every * C.WEATHER[s.weather].drops;
-export const timeLeft = (s: State) => Math.max(0, C.STAGE_SECONDS - s.t);
+export const rangeOf = (s: State, u: Unit) => C.UNIT[u.kind].range * (groundAt(s, u) === 'hill' ? C.HILL.range : 1);
+export const dropEvery = (s: State) => C.DROP.every * s.rules.mods.dropWait * C.WEATHER[s.weather].drops;
+export const timeLeft = (s: State) => Math.max(0, s.rules.seconds - s.t);
 
 // ---- orders --------------------------------------------------------------------------------------
 
@@ -108,7 +132,7 @@ export function orderMove(s: State, ids: number[], to: Pt) {
     const end = tileOf(u.path[u.path.length - 1] ?? u);
     return idx(end.x, end.y);
   }));
-  const limit = s.phase === 'deploy' ? DEPLOY_LIMIT : W;
+  const limit = s.phase === 'deploy' ? MAPS[s.rules.map].deployLimit : W;
   const open = (i: number) => !solid.has(i) && i % W <= limit;
   const spots = openTilesNear(open, to, units.length, taken);
   units.forEach((u, k) => {
@@ -135,6 +159,37 @@ export function orderGrenade(s: State, id: number, at: Pt) {
   const u = find(s, id);
   if (!u || u.grenades < 1 || s.phase !== 'fight') return;
   approach(s, u, [at], C.GRENADE.range - 0.5, { kind: 'grenade', x: at.x, y: at.y });
+}
+
+/** Sends a medic to a downed trooper. */
+export function orderRevive(s: State, id: number, target: number) {
+  const u = find(s, id), v = s.units.find((o) => o.id === target);
+  if (!u || u.kind !== 'medic' || !v || alive(v) || s.phase !== 'fight') return;
+  approach(s, u, [v], C.MEDIC.reach - 0.4, { kind: 'revive', id: target });
+}
+
+/** Sends an engineer to set up a sentry gun. False if the spot is blocked. */
+export function orderSentry(s: State, id: number, at: Pt): boolean {
+  const u = find(s, id), t = tileOf(at);
+  if (!u || u.kind !== 'engineer' || s.sentriesLeft < 1 || s.phase !== 'fight' || solidTiles(s).has(idx(t.x, t.y))) return false;
+  // Stand beside the spot, not on it.
+  const solid = solidTiles(s), spots = openTilesNear((i) => !solid.has(i) && i !== idx(t.x, t.y), t, 8).filter((p) => dist(p, t) <= C.SENTRY.reach);
+  if (!spots.length) return false;
+  const here = tileOf(u);
+  if (dist(u, t) <= C.SENTRY.reach && dist(here, t) >= 1) { u.path = []; u.order = { kind: 'sentry', ...t }; }
+  else approach(s, u, spots, 0.3, { kind: 'sentry', ...t });
+  return true;
+}
+
+/** Calls supporting fire: a row of shells across the swarm's path, after a short wait. */
+export function callStrike(s: State, at: Pt): GameEvent[] {
+  if (s.strikesLeft < 1 || s.phase !== 'fight') return [];
+  s.strikesLeft--;
+  for (let k = 0; k < C.STRIKE.shells; k++) {
+    const y = at.y + (k - (C.STRIKE.shells - 1) / 2) * C.STRIKE.spacing;
+    s.grenades.push({ x: at.x + (k % 2 ? 0.5 : -0.5), y, fromX: at.x - 12, fromY: y, t: -C.STRIKE.delay - k * C.STRIKE.stagger, shell: true });
+  }
+  return [{ kind: 'strike', at }];
 }
 
 /** Has a bombardier put one shell on a spot. */
@@ -168,6 +223,7 @@ export function step(s: State): GameEvent[] {
   spawn(s, ev);
   supply(s, ev);
   for (const u of s.units) if (alive(u)) stepUnit(s, u, ev);
+  stepSentries(s, ev);
   stepGrenades(s, ev);
   stepFires(s, ev);
   stepBugs(s, ev);
@@ -178,13 +234,13 @@ export function step(s: State): GameEvent[] {
     return false;
   });
   if (s.core <= 0 || !s.units.some(alive)) s.phase = 'lost';
-  else if (s.t >= C.STAGE_SECONDS) s.phase = 'won';
+  else if (s.t >= s.rules.seconds) s.phase = 'won';
   return ev;
 }
 
 function spawn(s: State, ev: GameEvent[]) {
   if (s.t < s.nextWave) return;
-  const size = Math.round((C.WAVE.base + C.WAVE.growth * s.wave) * C.TIME[s.time].swarm * C.WEATHER[s.weather].swarm);
+  const size = Math.round((s.rules.base + s.rules.growth * s.wave) * C.TIME[s.time].swarm * C.WEATHER[s.weather].swarm);
   const lane = 2 + random(s) * (H - 5);
   for (let k = 0; k < size; k++) {
     const y = Math.min(H - 2, Math.max(1, lane + (random(s) - 0.5) * 2 * C.WAVE.spread));
@@ -195,10 +251,12 @@ function spawn(s: State, ev: GameEvent[]) {
   ev.push({ kind: 'wave', size });
 }
 
+const bigger = (c: typeof C.CRATE, by: number) => ({ ammo: Math.round(c.ammo * by), grenades: Math.round(c.grenades * by), materials: Math.round(c.materials * by), health: Math.round(c.health * by) });
+
 function supply(s: State, ev: GameEvent[]) {
   if (s.t >= s.nextDrop) {
     const at = dropZone(s);
-    s.crates.push({ id: s.nextId++, ...at, ...C.CRATE });
+    s.crates.push({ id: s.nextId++, ...at, ...bigger(C.CRATE, s.rules.mods.dropSize) });
     s.drops++;
     s.nextDrop += dropEvery(s);
     ev.push({ kind: 'crateLanded', at });
@@ -207,7 +265,7 @@ function supply(s: State, ev: GameEvent[]) {
     if (!alive(u) || dist(u, c) > C.DROP.reach) continue;
     const max = C.UNIT[u.kind];
     const take = (have: number, cap: number, left: number) => Math.max(0, Math.min(cap - have, left));
-    const ammo = take(u.ammo, max.ammo, Math.floor(c.ammo / max.ammoCost)), grenades = take(u.grenades, max.grenades, c.grenades);
+    const ammo = take(u.ammo, ammoCap(s, u), Math.floor(c.ammo / max.ammoCost)), grenades = take(u.grenades, max.grenades, c.grenades);
     const materials = take(u.materials, max.materials, c.materials), health = take(u.hp, max.hp, c.health);
     if (ammo + grenades + materials + health < 1) continue;
     u.ammo += ammo; c.ammo -= ammo * max.ammoCost;
@@ -226,11 +284,13 @@ function stepUnit(s: State, u: Unit, ev: GameEvent[]) {
   walk(s, u, def.speed * C.WEATHER[s.weather].speed);
   if (!u.moving) followOrder(s, u, ev);
   if (u.kind === 'engineer') repair(s, u);
-  if ((u.kind === 'sniper' || u.kind === 'bombardier') && fireHandgun(s, u, ev)) return;
+  if (u.kind === 'medic') heal(s, u, ev);
+  if ((u.kind === 'sniper' || u.kind === 'bombardier' || u.kind === 'medic') && fireHandgun(s, u, ev)) return;
+  if (u.kind === 'medic') return;
   if (u.cooldown > 0) return;
   if (u.kind === 'bombardier') { fireAtGroups(s, u, ev); return; }
 
-  const range = rangeOf(u);
+  const range = rangeOf(s, u);
   const cover = propTiles(s);
   const inWay = (to: Pt) => tilesOnLine(u, to).map((i) => cover.get(i)).find((p) => p);
   const near = s.bugs.filter((b) => alive(b) && b.delay <= 0 && dist(u, b) <= range && isSeen(s, b)).sort((a, b) => dist(u, a) - dist(u, b));
@@ -248,7 +308,7 @@ function stepUnit(s: State, u: Unit, ev: GameEvent[]) {
   u.ammo--;
   u.cooldown = def.interval;
   const blocker = inWay(aim);
-  const chance = def.accuracy * (u.moving ? C.MOVING_ACCURACY : 1) * (1 - (0.35 * dist(u, aim)) / range);
+  const chance = def.accuracy * s.rules.mods.accuracy * (u.moving ? C.MOVING_ACCURACY : 1) * (1 - (0.35 * dist(u, aim)) / range);
   const hit = !!blocker || random(s) < chance;
   if (blocker) damageProp(blocker, def.damage, ev);
   else if (hit && target && u.kind === 'sniper') pierce(s, u, target, range, def.damage, cover);
@@ -288,7 +348,7 @@ function fireAtGroups(s: State, u: Unit, ev: GameEvent[]) {
   const solid = solidTiles(s);
   let best: Pt | null = null, most = C.MORTAR.group - 1;
   const ahead = s.bugs.filter((b) => alive(b) && b.delay <= 0 && isSeen(s, b)).map((b) => {
-    const lead = b.cooldown > 0 ? 0 : C.BUG.speed * C.WEATHER[s.weather].speed * C.BUG_SPEED_ON[groundAt(b)] * C.MORTAR.flight * 0.9;
+    const lead = b.cooldown > 0 ? 0 : C.BUG.speed * C.WEATHER[s.weather].speed * C.BUG_SPEED_ON[groundAt(s, b)] * C.MORTAR.flight * 0.9;
     const at = (d: number) => ({ x: b.x + Math.cos(b.facing) * d, y: b.y + Math.sin(b.facing) * d });
     // A wall or cover on the way will hold them up.
     const block = tilesOnLine(b, at(lead)).find((i) => solid.has(i));
@@ -296,7 +356,7 @@ function fireAtGroups(s: State, u: Unit, ev: GameEvent[]) {
   });
   for (const p of ahead) {
     const d = dist(u, p);
-    if (d < C.MORTAR.min || d > rangeOf(u) || s.units.some((o) => alive(o) && dist(o, p) < C.MORTAR.radius + 0.4)) continue;
+    if (d < C.MORTAR.min || d > rangeOf(s, u) || s.units.some((o) => alive(o) && dist(o, p) < C.MORTAR.radius + 0.4)) continue;
     const n = ahead.filter((o) => dist(o, p) <= C.MORTAR.radius * 0.7).length;
     if (n > most) { most = n; best = p; }
   }
@@ -313,7 +373,7 @@ function fireShell(s: State, u: Unit, at: Pt, ev: GameEvent[]) {
 function walk(s: State, u: Unit, speed: number) {
   u.moving = u.path.length > 0;
   if (!u.moving) return;
-  let left = speed * C.SPEED_ON[groundAt(u)] * C.DT;
+  let left = speed * C.SPEED_ON[groundAt(s, u)] * C.DT;
   const solid = solidTiles(s);
   while (left > 0 && u.path.length) {
     const next = u.path[0], d = dist(u, next), t = tileOf(next);
@@ -336,9 +396,17 @@ function followOrder(s: State, u: Unit, ev: GameEvent[]) {
     u.cooldown = 0.7;
     u.facing = Math.atan2(o.y - u.y, o.x - u.x);
     s.grenades.push({ x: o.x, y: o.y, fromX: u.x, fromY: u.y, t: 0, shell: false });
-  } else if (o.kind === 'mortar' && u.cooldown <= 0) {
+  } else if (o.kind === 'sentry') {
     u.order = null;
-    if (u.ammo >= 1 && dist(u, o) <= rangeOf(u) && dist(u, o) >= C.MORTAR.min) fireShell(s, u, o, ev);
+    const t = tileOf(o), taken = solidTiles(s).has(idx(t.x, t.y)) || [...s.units, ...s.bugs].some((v) => alive(v) && dist(v, t) < 0.7);
+    if (s.sentriesLeft < 1 || taken || dist(u, t) > C.SENTRY.reach + 0.6) return;
+    s.sentriesLeft--;
+    s.sentries.push({ id: s.nextId++, ...t, hp: C.SENTRY.hp, ammo: C.SENTRY.ammo, cooldown: 0.8, facing: 0 });
+    ev.push({ kind: 'sentry', at: t });
+  } else if (o.kind === 'revive' && s.units.find((v) => v.id === o.id)!.hp > 0) u.order = null;
+  else if (o.kind === 'mortar' && u.cooldown <= 0) {
+    u.order = null;
+    if (u.ammo >= 1 && dist(u, o) <= rangeOf(s, u) && dist(u, o) >= C.MORTAR.min) fireShell(s, u, o, ev);
   }
 }
 
@@ -366,6 +434,41 @@ function repair(s: State, u: Unit) {
   u.repairing = true;
 }
 
+/** A medic standing still revives the fallen first, then treats whoever is worst off nearby. */
+function heal(s: State, u: Unit, ev: GameEvent[]) {
+  u.repairing = false;
+  if (u.moving || u.materials <= 0) return;
+  const near = s.units.filter((v) => dist(u, v) <= C.MEDIC.reach);
+  const fallen = near.find((v) => !alive(v));
+  if (fallen && u.materials >= C.MEDIC.reviveKits) {
+    fallen.revive += C.DT; u.repairing = true;
+    if (fallen.revive >= C.MEDIC.reviveSeconds) {
+      fallen.revive = 0; fallen.hp = C.MEDIC.reviveHp; u.materials -= C.MEDIC.reviveKits; u.order = null;
+      ev.push({ kind: 'unitUp', id: fallen.id });
+    }
+    return;
+  }
+  const share = (v: Unit) => v.hp / C.UNIT[v.kind].hp;
+  const hurt = near.filter((v) => alive(v) && share(v) < 0.98).sort((a, b) => share(a) - share(b))[0];
+  if (!hurt) return;
+  const hp = Math.min(C.MEDIC.perSecond * C.DT, C.UNIT[hurt.kind].hp - hurt.hp, u.materials * C.MEDIC.hpPerKit);
+  hurt.hp += hp; u.materials = Math.max(0, u.materials - hp / C.MEDIC.hpPerKit); u.repairing = true;
+}
+
+function stepSentries(s: State, ev: GameEvent[]) {
+  for (const g of s.sentries) {
+    g.cooldown = Math.max(0, g.cooldown - C.DT);
+    if (!alive(g) || g.ammo < 1 || g.cooldown > 0) continue;
+    const cover = propTiles(s);
+    const target = s.bugs.filter((b) => alive(b) && b.delay <= 0 && dist(g, b) <= C.SENTRY.range && isSeen(s, b) && !tilesOnLine(g, b).some((i) => cover.has(i))).sort((a, b) => dist(g, a) - dist(g, b))[0];
+    if (!target) continue;
+    g.ammo--; g.cooldown = C.SENTRY.interval; g.facing = Math.atan2(target.y - g.y, target.x - g.x);
+    const hit = random(s) < C.SENTRY.accuracy;
+    if (hit) target.hp -= C.SENTRY.damage;
+    ev.push({ kind: 'shot', by: g.id, from: { x: g.x, y: g.y }, to: { x: target.x, y: target.y + (hit ? 0 : 0.8) }, hit, heavy: false });
+  }
+}
+
 function damageProp(p: Prop, amount: number, ev: GameEvent[]) {
   if (p.hp <= 0) return;
   p.hp -= amount;
@@ -376,9 +479,9 @@ function damageWall(w: Wall, amount: number, ev: GameEvent[]) {
   w.hp = Math.max(0, w.hp - amount);
   if (w.hp === 0) ev.push({ kind: 'wallDown', at: { x: w.x, y: w.y } });
 }
-function damageUnit(u: Unit, amount: number, ev: GameEvent[]) {
+function damageUnit(s: State, u: Unit, amount: number, ev: GameEvent[]) {
   if (!alive(u)) return;
-  u.hp = Math.max(0, u.hp - amount * (groundAt(u) === 'trench' ? C.TRENCH_DAMAGE_TAKEN : 1));
+  u.hp = Math.max(0, u.hp - amount * (groundAt(s, u) === 'trench' ? C.TRENCH_DAMAGE_TAKEN : 1));
   if (u.hp === 0) { u.path = []; u.order = null; u.moving = u.repairing = false; ev.push({ kind: 'unitDown', id: u.id }); }
 }
 
@@ -393,7 +496,7 @@ function stepGrenades(s: State, ev: GameEvent[]) {
       for (const p of s.props) if (p.hp > 0 && power(p) && random(s) < C.FIRE.catchChance) ignite(s, p);
     }
     for (const b of s.bugs) b.hp -= power(b);
-    for (const u of s.units) if (power(u)) damageUnit(u, power(u) * 0.5, ev);
+    for (const u of s.units) if (power(u)) damageUnit(s, u, power(u) * 0.5, ev);
     for (const p of s.props) if (power(p)) damageProp(p, power(p), ev);
     for (const w of s.walls) if (power(w)) damageWall(w, power(w) * 0.25, ev);
     ev.push({ kind: 'blast', at: { x: g.x, y: g.y }, shell: g.shell });
@@ -413,7 +516,7 @@ function stepFires(s: State, ev: GameEvent[]) {
   for (const f of [...s.fires]) {
     f.left -= C.DT;
     for (const b of s.bugs) if (b.delay <= 0 && dist(b, f) <= C.FIRE.radius) b.hp -= hurt;
-    for (const u of s.units) if (dist(u, f) <= C.FIRE.radius) damageUnit(u, hurt, ev);
+    for (const u of s.units) if (dist(u, f) <= C.FIRE.radius) damageUnit(s, u, hurt, ev);
     for (const p of s.props) {
       if (p.hp <= 0) continue;
       const d = dist(p, f);
@@ -437,7 +540,7 @@ function swarmField(cover: Map<number, Prop>, walls: Map<number, Wall>): Float64
 function stepBugs(s: State, ev: GameEvent[]) {
   if (!s.bugs.length) return;
   const cover = propTiles(s);
-  const walls = new Map(s.walls.filter(alive).map((w) => [idx(w.x, w.y), w]));
+  const walls = new Map<number, Wall>([...s.walls, ...s.sentries].filter(alive).map((w) => [idx(w.x, w.y), w]));
   const field = swarmField(cover, walls);
   const solid = (p: Pt) => { const t = tileOf(p), i = idx(t.x, t.y); return cover.has(i) || walls.has(i) || coreTiles.has(i); };
 
@@ -457,7 +560,7 @@ function stepBugs(s: State, ev: GameEvent[]) {
 
     let goal: Pt;
     if (prey) {
-      if (dist(prey, b) <= C.BUG.reach) { bite(prey, () => damageUnit(prey, C.BUG.damage, ev)); continue; }
+      if (dist(prey, b) <= C.BUG.reach) { bite(prey, () => damageUnit(s, prey, C.BUG.damage, ev)); continue; }
       goal = prey;
     } else {
       const chunk = CORE_TILES.find((p) => dist(p, b) <= C.BUG.reach + 0.1);
@@ -477,7 +580,7 @@ function stepBugs(s: State, ev: GameEvent[]) {
       const d = o === b ? 9 : dist(o, b);
       if (d < 0.75 && o.delay <= 0) { const push = (0.75 - d) * 1.6; dx += ((b.x - o.x) / (d || 1)) * push; dy += ((b.y - o.y) / (d || 1)) * push; }
     }
-    const v = C.BUG.speed * C.WEATHER[s.weather].speed * C.BUG_SPEED_ON[groundAt(b)] * C.DT, n = Math.max(1, Math.hypot(dx, dy));
+    const v = C.BUG.speed * C.WEATHER[s.weather].speed * C.BUG_SPEED_ON[groundAt(s, b)] * C.DT, n = Math.max(1, Math.hypot(dx, dy));
     b.facing = Math.atan2(dy, dx);
     const stuck = solid(b);
     const go = (x: number, y: number) => { if (inside(Math.round(x), Math.round(y)) && (stuck || !solid({ x, y }))) { b.x = x; b.y = y; return true; } return false; };

@@ -49,7 +49,7 @@ function build(parts: Part[]): THREE.BufferGeometry {
 
 /** Everything faces +x. */
 export function trooperParts(kind: UnitKind) {
-  const [suit, plate] = { rifleman: ['#5f7360', '#c3cfc0'], engineer: ['#c9782f', '#f0b765'], sniper: ['#aebbc4', '#f3f6f7'], bombardier: ['#3f5a78', '#8fb0cc'] }[kind], dark = '#23282b', steel = '#4a5155';
+  const [suit, plate] = { rifleman: ['#5f7360', '#c3cfc0'], engineer: ['#c9782f', '#f0b765'], sniper: ['#aebbc4', '#f3f6f7'], bombardier: ['#3f5a78', '#8fb0cc'], heavy: ['#5a4a42', '#b39a86'], medic: ['#e6e8e6', '#ffffff'] }[kind], dark = '#23282b', steel = '#4a5155';
   const body: Part[] = [
     { g: box(0.3, 0.36, 0.42), c: suit, p: [0, 0.68, 0] },
     { g: box(0.14, 0.28, 0.4), c: plate, p: [0.13, 0.72, 0] },
@@ -70,6 +70,16 @@ export function trooperParts(kind: UnitKind) {
     { g: rod(0.045, 0.045, 0.24), c: dark, p: [0.36, 0.81, 0.06], r: [0, 0, 1.57] },
     { g: box(0.22, 0.15, 0.06), c: '#c9b48c', p: [0.1, 0.68, 0.06] },
     { g: new THREE.ConeGeometry(0.24, 0.5, 6), c: suit, p: [-0.16, 0.98, 0], r: [0, 0, -0.35] });
+  else if (kind === 'heavy') body.push(
+    { g: rod(0.09, 0.09, 0.62, 6), c: steel, p: [0.5, 0.6, 0.12], r: [0, 0, 1.57] },
+    { g: box(0.34, 0.2, 0.18), c: dark, p: [0.2, 0.6, 0.12] },
+    { g: box(0.24, 0.42, 0.5), c: '#6d5a2f', p: [-0.32, 0.74, 0] },
+    { g: box(0.2, 0.3, 0.56), c: plate, p: [0.12, 0.72, 0] });
+  else if (kind === 'medic') body.push(
+    { g: box(0.24, 0.4, 0.4), c: '#e8542f', p: [-0.3, 0.76, 0] },
+    { g: box(0.03, 0.24, 0.08), c: '#ffffff', p: [-0.43, 0.78, 0] }, { g: box(0.03, 0.08, 0.24), c: '#ffffff', p: [-0.43, 0.78, 0] },
+    { g: box(0.08, 0.09, 0.3), c: '#e8542f', p: [0.02, 1.2, 0] },
+    { g: box(0.24, 0.08, 0.05), c: steel, p: [0.36, 0.7, 0.1] });
   else if (kind === 'bombardier') body.push(
     { g: rod(0.1, 0.12, 0.85, 8), c: steel, p: [0.55, 0.45, 0], r: [0, 0, -0.55] },
     { g: rod(0.085, 0.085, 0.03, 8), c: '#121517', p: [0.78, 0.82, 0], r: [0, 0, -0.55] },
@@ -151,6 +161,12 @@ export const wallGeometries = () => [
   build([...bags(2, '#8f7e5d', '#766748'), { g: box(0.06, 0.8, 0.1), c: '#51585b', p: [0.25, 0.32, 0.36], r: [0.3, 0, 0.7] }, { g: ball(0.16), c: '#8c7b59', p: [-0.3, 0.1, 0.1], s: [1, 0.6, 1.1] }]),
   build([{ g: ball(0.17), c: '#6d6047', p: [-0.2, 0.05, 0.25], s: [1.1, 0.4, 1.1] }, { g: ball(0.17), c: '#5f533d', p: [0.18, 0.05, -0.2], s: [1.2, 0.35, 1] }, { g: box(0.8, 0.05, 0.09), c: '#40474a', p: [0, 0.06, 0.05], r: [0, 0.8, 0] }]),
 ];
+
+export const sentryGeometry = () => build([
+  { g: rod(0.05, 0.05, 0.7, 5), c: '#33393b', p: [0.18, 0.28, 0], r: [0, 0, 0.5] }, { g: rod(0.05, 0.05, 0.7, 5), c: '#33393b', p: [-0.12, 0.28, 0.18], r: [0.5, 0, -0.35] }, { g: rod(0.05, 0.05, 0.7, 5), c: '#33393b', p: [-0.12, 0.28, -0.18], r: [-0.5, 0, -0.35] },
+  { g: box(0.42, 0.26, 0.34), c: '#c9782f', p: [0, 0.68, 0] }, { g: rod(0.045, 0.045, 0.6, 6), c: '#23282b', p: [0.42, 0.7, 0.08], r: [0, 0, 1.57] }, { g: rod(0.045, 0.045, 0.6, 6), c: '#23282b', p: [0.42, 0.7, -0.08], r: [0, 0, 1.57] },
+  { g: box(0.2, 0.2, 0.2), c: '#4a5155', p: [-0.1, 0.68, 0.26] }, { g: box(0.06, 0.08, 0.1), c: '#9fe3ee', p: [0.2, 0.86, 0] },
+]);
 
 export const baseGeometry = () => build([
   { g: rod(1.65, 1.95, 0.75, 8), c: '#7e8584', p: [0, 0.35, 0], r: [0, Math.PI / 8, 0] },

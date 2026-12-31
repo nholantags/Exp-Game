@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Last Drop: trench stage</title>
-<meta name="claude:search" content="A playable squad defense game. Command two riflemen, a sniper, an engineer and a mortar bombardier holding a snowy trench line against waves of alien bugs for four minutes, while drop ships bring ammo, grenades and building materials. Choose dawn, day, dusk or night, and clear, snow, fog or blizzard. Real-time tactics seen from above, with pause, for phones and browsers.">
+<title>Last Drop: trench campaign</title>
+<meta name="claude:search" content="A playable squad defense game. Play a six-stage campaign, earning training credits to recruit troopers and buy upgrades, or a quick battle. Command riflemen, engineers, snipers, medics, heavy gunners and bombardiers holding snowy trenches against waves of alien bugs  while drop ships bring ammo, grenades and building materials. Choose dawn, day, dusk or night, and clear, snow, fog or blizzard. Real-time tactics seen from above, with pause, for phones and browsers.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@500;600;700&family=Saira+Stencil+One&display=swap">
@@ -28,10 +28,14 @@
     <div id="acts">
       <button id="all">All</button>
       <button id="grenade">Grenade</button>
+      <button id="sentry">Sentry</button>
+      <button id="strike">Strike</button>
       <button id="go">Start</button>
     </div>
   </footer>
 </div>
+
+<section id="hq" hidden></section>
 
 <section id="panel">
   <div>
@@ -39,7 +43,7 @@
     <p id="ptext"></p>
     <ul id="plist"></ul>
     <div id="picks" hidden><div id="times" role="group" aria-label="Time of day"></div><div id="skies" role="group" aria-label="Weather"></div></div>
-    <div class="row"><button id="main"></button><button id="alt" class="quiet"></button></div>
+    <div class="row"><button id="main"></button><button id="alt" class="quiet"></button><button id="extra" class="quiet"></button></div>
   </div>
 </section>
 <script type="module" src="/src/main.ts"></script>

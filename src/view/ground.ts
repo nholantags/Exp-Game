@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { H, W, idx, inside } from '../sim/grid';
-import { GROUND, HILLS } from '../sim/map';
+import { MAPS, type Battlefield, type MapId } from '../sim/map';
 import { lit, paint } from './models';
 
 const hash = (x: number, y: number) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
@@ -9,7 +9,8 @@ function noise(x: number, y: number) {
   const u = s(x - x0), v = s(y - y0), mix = THREE.MathUtils.lerp;
   return mix(mix(hash(x0, y0), hash(x0 + 1, y0), u), mix(hash(x0, y0 + 1), hash(x0 + 1, y0 + 1), u), v);
 }
-const kindAt = (x: number, y: number) => (inside(x, y) ? GROUND[idx(x, y)] : 'snow');
+const kindAt = (x: number, y: number) => (inside(x, y) ? field.ground[idx(x, y)] : 'snow');
+let field: Battlefield = MAPS.line;
 
 /** How much of `kind` surrounds a point, 0 to 1, blended between tiles. */
 function blend(x: number, y: number, kind: string) {
@@ -18,13 +19,19 @@ function blend(x: number, y: number, kind: string) {
   return (at(x0, y0) * (1 - u) + at(x0 + 1, y0) * u) * (1 - v) + (at(x0, y0 + 1) * (1 - u) + at(x0 + 1, y0 + 1) * u) * v;
 }
 
-const CRATERS = [[28, 9.5, 1.5], [31, 13.5, 1.9], [26.5, 14.5, 1.1], [34, 8, 1.6], [30, 4.5, 1.2], [33, 18, 1.5], [21.6, 13, 0.7], [16, 9, 0.9], [36.5, 12.5, 1.4], [28.5, 17, 1.2]];
-const crater = (x: number, y: number) => CRATERS.reduce((h, [cx, cy, r]) => {
+const ALL_CRATERS = [[28, 9.5, 1.5], [31, 13.5, 1.9], [26.5, 14.5, 1.1], [34, 8, 1.6], [30, 4.5, 1.2], [33, 18, 1.5], [21.6, 13, 0.7], [16, 9, 0.9], [36.5, 12.5, 1.4], [28.5, 17, 1.2]];
+let craters = ALL_CRATERS;
+/** Switches which battlefield the height and colour of the ground come from. */
+export function useMap(id: MapId) {
+  field = MAPS[id];
+  craters = ALL_CRATERS.filter(([x, y, r]) => field.hills.every((h) => Math.hypot(h.x - x, h.y - y) > r + 1.8));
+}
+const crater = (x: number, y: number) => craters.reduce((h, [cx, cy, r]) => {
   const d = Math.hypot(x - cx, y - cy) / r;
   return h + (d < 1 ? -0.4 * r * 0.6 * (1 - d * d) : d < 1.5 ? 0.12 * Math.sin((d - 1) * 2 * Math.PI) : 0);
 }, 0);
 
-const mound = (x: number, y: number) => HILLS.reduce((h, p) => h + 0.95 * (1 - THREE.MathUtils.smoothstep(Math.hypot(x - p.x, y - p.y), 0.7, 1.75)), 0);
+const mound = (x: number, y: number) => field.hills.reduce((h, p) => h + 0.95 * (1 - THREE.MathUtils.smoothstep(Math.hypot(x - p.x, y - p.y), 0.7, 1.75)), 0);
 
 export function heightAt(x: number, y: number): number {
   const out = Math.max(0, -1 - x, x - W, -1 - y, y - H);

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import * as C from '../sim/config';
 import { H, W, type Pt } from '../sim/grid';
-import { CORE } from '../sim/map';
-import { alive, dropZone, flightOf, isSeen, sightOf, type GameEvent, type State, type Unit } from '../sim/sim';
+import { CORE, type MapId } from '../sim/map';
+import { alive, dropEvery, dropZone, flightOf, isSeen, sightOf, type GameEvent, type State, type Unit } from '../sim/sim';
 import { Effects } from './fx';
-import { buildGround, heightAt } from './ground';
+import { buildGround, heightAt, useMap } from './ground';
 import * as M from './models';
 
 const MAX_BUGS = 260, MAX_BODIES = 90, ACCENT = '#ff5b34', SUPPLY = '#59d3e6';
@@ -53,6 +53,10 @@ export class World {
   private fill = new THREE.HemisphereLight();
   private blaze = [0, 1].map(() => new THREE.PointLight('#ff8a3c', 0, 11, 1.3));
   private look = '';
+  private ground: THREE.Group | null = null;
+  private mapId: MapId | null = null;
+  private sentries: THREE.Mesh[] = [];
+  private strike = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: ACCENT, transparent: true, depthWrite: false, depthTest: false }));
   private air = AIR.clear;
   private smooth = new Map<number, { x: number; y: number; f: number }>();
   private clock = 0;
@@ -72,7 +76,7 @@ export class World {
     sun.target.position.set(20, 0, 10);
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.04;
     Object.assign(sun.shadow.camera, { left: -28, right: 28, top: 20, bottom: -20, near: 1, far: 90 });
-    s.add(this.fill, ...this.blaze, sun, sun.target, buildGround(), this.fx.group);
+    s.add(this.fill, ...this.blaze, sun, sun.target, this.fx.group);
 
     const base = new THREE.Mesh(M.baseGeometry(), M.paint);
     base.position.set(CORE.x, heightAt(CORE.x, CORE.y), CORE.y);
@@ -92,8 +96,8 @@ export class World {
 
     this.ship.castShadow = true; this.ship.visible = false;
     this.route.renderOrder = 5; this.route.frustumCulled = false;
-    s.add(this.ship, this.marker, this.route);
-    for (let i = 0; i < C.SQUAD.length; i++) {
+    s.add(this.ship, this.marker, this.route, this.strike);
+    for (let i = 0; i < 6; i++) {
       const goal = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.32, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: ACCENT, depthTest: false, transparent: true }));
       goal.renderOrder = 5; this.goals.push(goal); s.add(goal);
     }
@@ -130,6 +134,16 @@ export class World {
 
   /** Clears everything left over from an earlier stage. */
   reset(s: State) {
+    if (this.mapId !== s.rules.map) {
+      this.mapId = s.rules.map;
+      useMap(this.mapId);
+      if (this.ground) { this.scene.remove(this.ground); this.ground.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); }); }
+      this.ground = buildGround();
+      this.scene.add(this.ground);
+    }
+    this.fx.clear();
+    for (const g of this.sentries) this.scene.remove(g);
+    this.sentries = [];
     for (const p of this.props) { this.scene.remove(p.mesh); if (p.debris) this.scene.remove(p.debris); }
     const geo = { tree: M.treeGeometry(), wreck: M.wreckGeometry(), crates: M.cratesGeometry() };
     this.props = s.props.map((p, i) => {
@@ -181,6 +195,8 @@ export class World {
       else if (e.kind === 'wallDown' || e.kind === 'propDown') fx.burst(e.at.x, heightAt(e.at.x, e.at.y) + 0.4, e.at.y, 14, '#8a775a', { speed: 2.6, up: 3, size: 0.12, life: 0.9 });
       else if (e.kind === 'crateLanded') { fx.burst(e.at.x, heightAt(e.at.x, e.at.y) + 0.1, e.at.y, 22, '#eef3f6', { speed: 4.5, up: 1.2, size: 0.2, life: 0.9, float: true }); fx.shake = Math.max(fx.shake, 0.08); }
       else if (e.kind === 'supplied') fx.burst(e.at.x, heightAt(e.at.x, e.at.y) + 0.8, e.at.y, 8, SUPPLY, { speed: 1, up: 2.6, size: 0.07, life: 0.7 });
+      else if (e.kind === 'unitUp') { const u = this.smooth.get(e.id); if (u) fx.burst(u.x, heightAt(u.x, u.y) + 0.4, u.y, 14, '#8df0a0', { speed: 1.4, up: 3, size: 0.08, life: 0.8, glow: true }); }
+      else if (e.kind === 'sentry') fx.burst(e.at.x, heightAt(e.at.x, e.at.y) + 0.3, e.at.y, 8, '#ffe08a', { speed: 2, up: 2, size: 0.06, life: 0.4, glow: true });
       else if (e.kind === 'unitDown') { const u = this.smooth.get(e.id); if (u) fx.stain(u.x, u.y, 0.6, '#6d1f18'); }
     }
   }
@@ -250,7 +266,7 @@ export class World {
       fig.rotation.set(0, -v.f, 0); fig.rotateZ(f.fallen * 1.5); fig.position.y = f.fallen * 0.15;
       f.ring.visible = alive(u) && selected.includes(u.id);
       f.ring.position.y = 0.05;
-      if (u.repairing && dt && Math.random() < 0.35) this.fx.burst(v.x + Math.cos(u.facing) * 0.9, heightAt(v.x, v.y) + 0.6, v.y + Math.sin(u.facing) * 0.9, 2, '#ffe08a', { speed: 1.4, up: 1.8, size: 0.05, life: 0.3, glow: true });
+      if (u.repairing && dt && Math.random() < 0.35) this.fx.burst(v.x + Math.cos(u.facing) * 0.9, heightAt(v.x, v.y) + 0.6, v.y + Math.sin(u.facing) * 0.9, 2, u.kind === 'medic' ? '#8df0a0' : '#ffe08a', { speed: 1.4, up: 1.8, size: 0.05, life: 0.3, glow: true });
       if (f.ring.visible && u.path.length) {
         let a: Pt = v;
         for (const p of u.path) { line.push(a.x, heightAt(a.x, a.y) + 0.15, a.y, p.x, heightAt(p.x, p.y) + 0.15, p.y); a = p; }
@@ -308,7 +324,7 @@ export class World {
       (this.marker.material as THREE.MeshBasicMaterial).opacity = 1 - pulse * 0.8;
     }
     // The ship flies in before a drop and leaves after it.
-    const since = s.t - (s.nextDrop - C.DROP.every * C.WEATHER[s.weather].drops), leaving = s.drops > 0 && since < 5;
+    const since = s.t - (s.nextDrop - dropEvery(s)), leaving = s.drops > 0 && since < 5;
     this.ship.visible = coming || leaving;
     if (coming) { const k = Math.max(0, wait / C.DROP.warning); this.ship.position.set(at.x - 32 * k * k, ground + 1.7 + 7 * k, at.y); this.ship.rotation.set(0, 0, 0.12 * k); }
     else if (leaving) { const z = dropZone({ ...s, drops: s.drops - 1 }), k = since / 5; this.ship.position.set(z.x - 36 * k * k, heightAt(z.x, z.y) + 1.7 + 9 * k, z.y); this.ship.rotation.set(0, Math.PI * Math.min(1, k * 2), 0.12); }
@@ -320,11 +336,23 @@ export class World {
       const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.16, 5, 8, 1, true).translate(0, 2.7, 0), new THREE.MeshBasicMaterial({ color: SUPPLY, transparent: true, opacity: 0.45, depthWrite: false }));
       o.add(beam); this.scene.add(o); this.crates.set(c.id, o);
     }
+    s.sentries.forEach((g, i) => {
+      if (!this.sentries[i]) { const m = new THREE.Mesh(M.sentryGeometry(), M.paint); m.castShadow = true; m.scale.setScalar(1.25); this.scene.add(m); this.sentries.push(m); }
+      const m = this.sentries[i];
+      m.position.set(g.x, heightAt(g.x, g.y) - (alive(g) ? 0 : 0.35), g.y);
+      m.rotation.set(0, -g.facing, 0); if (!alive(g)) m.rotateX(0.9);
+    });
+    const due = s.grenades.filter((g) => g.t < 0);
+    this.strike.visible = due.length > 0;
+    if (due.length) {
+      const y = due.reduce((a, g) => a + g.y, 0) / due.length;
+      this.strike.position.set(due[0].x, heightAt(due[0].x, y) + 0.2, y); this.strike.scale.set(2, 1, 4.6).multiplyScalar(0.9 + Math.sin(this.clock * 12) * 0.08);
+    }
     while (this.grenades.length < s.grenades.length) { const g = new THREE.Mesh(new THREE.IcosahedronGeometry(0.12, 1), new THREE.MeshLambertMaterial({ color: '#2b3322' })); g.castShadow = true; this.grenades.push(g); this.scene.add(g); }
     this.grenades.forEach((mesh, i) => {
       const g = s.grenades[i];
-      mesh.visible = !!g;
-      if (!g) return;
+      mesh.visible = !!g && g.t >= 0;
+      if (!g || g.t < 0) return;
       const k = Math.min(1, g.t / flightOf(g)), x = g.fromX + (g.x - g.fromX) * k, y = g.fromY + (g.y - g.fromY) * k;
       mesh.position.set(x, heightAt(x, y) + 0.9 * (1 - k) + Math.sin(k * Math.PI) * (g.shell ? 9 : 2), y); mesh.scale.setScalar(g.shell ? 1.7 : 1);
     });

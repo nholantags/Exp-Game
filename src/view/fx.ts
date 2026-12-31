@@ -63,6 +63,11 @@ export class Effects {
     t.m.visible = true; t.life = heavy ? 0.16 : 0.06;
     this.burst(a.x, a.y, a.z, 2, '#ffd27a', { speed: 1, up: 0.8, size: 0.07, life: 0.1, glow: true });
   }
+  clear() {
+    for (let i = 0; i < DECALS; i++) this.decals.setMatrixAt(i, hidden);
+    this.decals.instanceMatrix.needsUpdate = true;
+    this.bits.forEach((b) => { if (b) b.life = 0; });
+  }
   flame(x: number, z: number, big: boolean) {
     const y = heightAt(x, z), r = big ? 0.5 : 0.8, a = Math.random() * 6.3, d = Math.random() * r;
     this.burst(x + Math.cos(a) * d, y + 0.1 + Math.random() * (big ? 0.9 : 0.1), z + Math.sin(a) * d, 1, Math.random() < 0.5 ? '#ff7a2a' : '#ffc14d', { speed: 0.4, up: 2.6, size: 0.21, life: 0.6, float: true, glow: true });

@@ -1,21 +1,17 @@
 /** Every number that decides how the stage feels. Distances are in tiles, times in seconds. */
 export const DT = 1 / 30;
-export const STAGE_SECONDS = 240;
 
 export const UNIT = {
   rifleman: { name: 'Rifleman', hp: 100, speed: 3.2, sight: 11, range: 8.5, damage: 13, interval: 0.38, accuracy: 0.9, ammo: 90, ammoCost: 1, grenades: 2, materials: 0 },
   sniper: { name: 'Sniper', hp: 80, speed: 3.2, sight: 16, range: 14, damage: 140, interval: 3.2, accuracy: 0.98, ammo: 14, ammoCost: 5, grenades: 0, materials: 0 },
   engineer: { name: 'Engineer', hp: 110, speed: 3.4, sight: 10, range: 4.8, damage: 30, interval: 0.85, accuracy: 0.95, ammo: 30, ammoCost: 1, grenades: 0, materials: 60 },
   bombardier: { name: 'Bombardier', hp: 100, speed: 2.7, sight: 10, range: 15, damage: 75, interval: 6.5, accuracy: 1, ammo: 8, ammoCost: 10, grenades: 0, materials: 0 },
+  heavy: { name: 'Heavy gunner', hp: 130, speed: 2.3, sight: 10, range: 8, damage: 11, interval: 0.14, accuracy: 0.68, ammo: 240, ammoCost: 0.4, grenades: 0, materials: 0 },
+  medic: { name: 'Medic', hp: 90, speed: 3.6, sight: 10, range: 0, damage: 0, interval: 1, accuracy: 0, ammo: 0, ammoCost: 1, grenades: 0, materials: 50 },
 } as const;
 export type UnitKind = keyof typeof UNIT;
-export const SQUAD: { kind: UnitKind; callsign: string; x: number; y: number }[] = [
-  { kind: 'rifleman', callsign: 'Kov', x: 20, y: 5 },
-  { kind: 'rifleman', callsign: 'Ash', x: 20, y: 14 },
-  { kind: 'sniper', callsign: 'Mira', x: 17, y: 13 },
-  { kind: 'engineer', callsign: 'Tull', x: 17, y: 11 },
-  { kind: 'bombardier', callsign: 'Brom', x: 14, y: 11 },
-];
+/** Names, handed out in order. */
+export const CALLSIGNS: Record<UnitKind, string[]> = { rifleman: ['Kov', 'Ash', 'Den'], engineer: ['Tull', 'Orla', 'Beck'], sniper: ['Mira', 'Pell', 'Yan'], bombardier: ['Brom', 'Hale', 'Sura'], heavy: ['Goss', 'Rook', 'Vada'], medic: ['Lin', 'Ives', 'Tam'] };
 
 /** Multipliers while moving or while standing in a trench. */
 export const MOVING_ACCURACY = 0.6;
@@ -25,6 +21,11 @@ export const BUG_SPEED_ON = { snow: 1, mud: 0.85, trench: 0.55, hill: 0.75 };
 
 export const MELEE = { range: 1.4, damage: 11, interval: 0.8 };
 export const GRENADE = { range: 7.5, radius: 2.3, damage: 95, flight: 0.65 };
+/** Medics patch up whoever is hurt nearby and get downed troopers back on their feet. Kits count as materials. */
+export const MEDIC = { reach: 1.8, perSecond: 11, hpPerKit: 3.5, reviveSeconds: 4, reviveKits: 14, reviveHp: 45 };
+export const SENTRY = { hp: 160, ammo: 130, range: 7.5, damage: 11, interval: 0.24, accuracy: 0.8, reach: 1.6 };
+/** Supporting fire: a row of shells across the swarm's path. */
+export const STRIKE = { delay: 2.2, shells: 6, spacing: 1.5, stagger: 0.18 };
 /** Snipers and bombardiers switch to this when a bug gets close. It never runs dry. */
 export const HANDGUN = { range: 3.6, damage: 9, interval: 0.6, accuracy: 0.8 };
 /** Shells cannot land closer than `min`. Left alone, a bombardier only fires at groups. */
@@ -43,7 +44,7 @@ export type TimeOfDay = keyof typeof TIME;
 export type Weather = keyof typeof WEATHER;
 
 export const BUG = { hp: 55, speed: 2.25, damage: 9, interval: 0.8, reach: 1.15, notice: 4.5 };
-export const WAVE = { first: 8, every: 17, base: 4, growth: 2.6, spread: 5 };
+export const WAVE = { first: 8, every: 17, spread: 5 };
 
 export const WALL_HP = 150;
 export const CORE_HP = 500;
@@ -52,3 +53,6 @@ export const PROP_HP = { tree: 60, wreck: 170, crates: 90 };
 
 export const DROP = { first: 25, every: 38, warning: 6, reach: 1.3 };
 export const CRATE = { ammo: 90, grenades: 2, materials: 45, health: 90 };
+
+/** What upgrades change. 1 means no change. */
+export interface Mods { accuracy: number; ammo: number; dropWait: number; dropSize: number }
