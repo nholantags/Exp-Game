@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import * as C from '../sim/config';
 import { H, W, type Pt } from '../sim/grid';
 import { CORE, type MapId } from '../sim/map';
-import { alive, dropEvery, dropZone, flightOf, isSeen, sightOf, type GameEvent, type State, type Unit } from '../sim/sim';
+import { alive, dropEvery, dropZone, flightOf, sightOf, type GameEvent, type State } from '../sim/sim';
 import { Effects } from './fx';
 import { buildGround, heightAt, useMap } from './ground';
 import * as M from './models';
+import { Swarm } from './bugs';
+import { Trooper } from './troopers';
 
-const MAX_BUGS = 260, MAX_BODIES = 90, ACCENT = '#ff5b34', SUPPLY = '#59d3e6';
+const ACCENT = '#ff5b34', SUPPLY = '#59d3e6';
 const Y = new THREE.Vector3(0, 1, 0);
 
 /** Light and colour for each hour. */
@@ -23,8 +25,6 @@ const AIR: Record<C.Weather, { flakes: number; fall: number; drift: number; haze
   fog: { flakes: 60, fall: 0.5, drift: 0.3, haze: 0.6, end: 1.6 }, blizzard: { flakes: 1500, fall: 4, drift: 11, haze: 0.65, end: 1.75 },
 };
 
-interface Figure { root: THREE.Group; legs: THREE.Mesh[]; body: THREE.Mesh; ring: THREE.Mesh; stride: number; fallen: number }
-
 /** Draws a State. Never changes it. */
 export class World {
   readonly renderer: THREE.WebGLRenderer;
@@ -35,10 +35,8 @@ export class World {
   calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   private scene = new THREE.Scene();
   private fx = new Effects();
-  private figures = new Map<number, Figure>();
-  private bugs: THREE.InstancedMesh[];
-  private bodies: THREE.InstancedMesh;
-  private body = 0;
+  private figures = new Map<number, Trooper>();
+  private swarm = new Swarm();
   private walls: THREE.InstancedMesh[];
   private props: { mesh: THREE.Mesh; down: number; debris: THREE.Mesh | null; hp: number; shake: number }[] = [];
   private crates = new Map<number, THREE.Object3D>();
@@ -60,6 +58,7 @@ export class World {
   private air = AIR.clear;
   private smooth = new Map<number, { x: number; y: number; f: number }>();
   private clock = 0;
+  private pace = 1 / 60; private steady = 0; private sharp = Math.min(devicePixelRatio, 2);
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
 
@@ -90,8 +89,7 @@ export class World {
       s.add(mesh);
       return mesh;
     };
-    this.bugs = [pool(M.bugPose(0), MAX_BUGS), pool(M.bugPose(1), MAX_BUGS)];
-    this.bodies = pool(M.bugPose(0), MAX_BODIES);
+    s.add(this.swarm.group);
     this.walls = M.wallGeometries().map((g) => pool(g, 60));
 
     this.ship.castShadow = true; this.ship.visible = false;
@@ -103,12 +101,14 @@ export class World {
     }
 
     // Trees beyond the playable field, and falling snow.
-    const far = pool(M.treeGeometry(), 90);
-    for (let i = 0; i < 90; i++) {
-      const a = i * 2.399, r = 1 + (i % 9) * 0.09, x = W / 2 + Math.cos(a) * (W / 2 + 3) * r, y = H / 2 + Math.sin(a) * (H / 2 + 3.5) * r;
-      far.setMatrixAt(i, this.m.compose(new THREE.Vector3(x, heightAt(x, y) - 0.05, y), this.q.setFromAxisAngle(Y, a * 3), new THREE.Vector3().setScalar(0.9 + (i % 5) * 0.16)));
-    }
-    far.count = 90;
+    [0, 1, 2].forEach((kind) => {
+      const far = pool(M.treeGeometry(kind, true), 30);
+      far.castShadow = false; far.count = 30;
+      for (let k = 0; k < 30; k++) {
+        const i = k * 3 + kind, a = i * 2.399, r = 1 + (i % 9) * 0.09, x = W / 2 + Math.cos(a) * (W / 2 + 3) * r, y = H / 2 + Math.sin(a) * (H / 2 + 3.5) * r;
+        far.setMatrixAt(k, this.m.compose(new THREE.Vector3(x, heightAt(x, y) - 0.05, y), this.q.setFromAxisAngle(Y, a * 3), new THREE.Vector3().setScalar(0.9 + (i % 5) * 0.16)));
+      }
+    });
     const flakes = new Float32Array(1500 * 3).map((_, i) => Math.random() * (i % 3 === 1 ? 14 : 44));
     const fg = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(flakes, 3));
     this.snow = new THREE.Points(fg, new THREE.PointsMaterial({ color: '#fff', size: 0.1, transparent: true, opacity: 0.85 }));
@@ -145,52 +145,41 @@ export class World {
     for (const g of this.sentries) this.scene.remove(g);
     this.sentries = [];
     for (const p of this.props) { this.scene.remove(p.mesh); if (p.debris) this.scene.remove(p.debris); }
-    const geo = { tree: M.treeGeometry(), wreck: M.wreckGeometry(), crates: M.cratesGeometry() };
+    const trees = [0, 1, 2, 3].map((k) => M.treeGeometry(k)), geo = { wreck: M.wreckGeometry(), crates: M.cratesGeometry() };
     this.props = s.props.map((p, i) => {
-      const mesh = new THREE.Mesh(geo[p.kind], M.paint);
+      const mesh = new THREE.Mesh(p.kind === 'tree' ? trees[i % 4] : geo[p.kind], M.paint);
       mesh.position.set(p.x, heightAt(p.x, p.y) - 0.03, p.y); mesh.rotation.y = i * 2.4;
       mesh.scale.setScalar(p.kind === 'tree' ? 0.95 + (i % 4) * 0.1 : 1.1);
       mesh.castShadow = mesh.receiveShadow = true;
       this.scene.add(mesh);
       return { mesh, down: 0, debris: null, hp: p.hp, shake: 0 };
     });
-    for (const f of this.figures.values()) this.scene.remove(f.root);
+    for (const f of this.figures.values()) { this.scene.remove(f.root); f.dispose(); }
     this.figures.clear(); this.smooth.clear();
-    for (const u of s.units) this.figures.set(u.id, this.figure(u));
-    this.body = this.bodies.count = 0;
-  }
-
-  private figure(u: Unit): Figure {
-    const { body: g, leg } = M.trooperParts(u.kind), root = new THREE.Group(), body = new THREE.Mesh(g, M.paint);
-    const legs = [0.12, -0.12].map((z) => { const l = new THREE.Mesh(leg, M.paint); l.position.set(0, 0.52, z); l.castShadow = true; return l; });
-    body.castShadow = true;
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.62, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: ACCENT, depthTest: false, transparent: true }));
-    ring.renderOrder = 4;
-    const fig = new THREE.Group();
-    fig.add(body, ...legs); fig.scale.setScalar(1.36);
-    root.add(fig, ring);
-    this.scene.add(root);
-    return { root, legs, body, ring, stride: 0, fallen: 0 };
+    for (const u of s.units) { const f = new Trooper(u, ACCENT); this.figures.set(u.id, f); this.scene.add(f.root); }
+    this.swarm.clear();
   }
 
   /** Turns what just happened into sparks, splats and smoke. */
   show(events: GameEvent[]) {
     const fx = this.fx;
     for (const e of events) {
-      if (e.kind === 'shot') {
+      if (e.kind === 'throw') this.figures.get(e.by)?.threw();
+      else if (e.kind === 'shot') {
+        const who = this.figures.get(e.by);
         const d = Math.hypot(e.to.x - e.from.x, e.to.y - e.from.y) || 1, ux = (e.to.x - e.from.x) / d, uy = (e.to.y - e.from.y) / d;
-        const a = new THREE.Vector3(e.from.x + ux * 0.75, heightAt(e.from.x, e.from.y) + 0.8, e.from.y + uy * 0.75), b = new THREE.Vector3(e.to.x, heightAt(e.to.x, e.to.y) + (e.hit ? 0.45 : 0.05), e.to.y);
+        const a = new THREE.Vector3(e.from.x + ux * 0.75, heightAt(e.from.x, e.from.y) + 0.8, e.from.y + uy * 0.75);
+        if (who) { who.fired(e.heavy); who.muzzle(a); }
+        const b = new THREE.Vector3(e.to.x, heightAt(e.to.x, e.to.y) + (e.hit ? 0.45 : 0.05), e.to.y);
         fx.tracer(a, b, e.heavy);
         fx.burst(b.x, b.y, b.z, 3, e.hit ? '#9ccf3f' : '#dfe6ea', { speed: 1.6, up: 1.8, size: 0.06, life: 0.35 });
       } else if (e.kind === 'blast') fx.blast(e.at.x, e.at.y);
-      else if (e.kind === 'mortar') { const y = heightAt(e.from.x, e.from.y); fx.burst(e.from.x + 0.3, y + 1, e.from.y, 10, '#d8d4cc', { speed: 1.2, up: 2.4, size: 0.2, life: 0.8, float: true }); }
+      else if (e.kind === 'mortar') { this.figures.get(e.by)?.fired(true); const y = heightAt(e.from.x, e.from.y); fx.burst(e.from.x + 0.3, y + 1, e.from.y, 10, '#d8d4cc', { speed: 1.2, up: 2.4, size: 0.2, life: 0.8, float: true }); }
       else if (e.kind === 'bugDied') {
         const y = heightAt(e.at.x, e.at.y);
         fx.burst(e.at.x, y + 0.4, e.at.y, 9, '#93c53a', { speed: 2.4, up: 3, size: 0.1, life: 0.7 });
         fx.stain(e.at.x, e.at.y, 0.55, '#5f7a24');
-        this.q.setFromAxisAngle(Y, -e.facing).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI * (0.85 + Math.random() * 0.3)));
-        this.bodies.setMatrixAt(this.body % MAX_BODIES, this.m.compose(new THREE.Vector3(e.at.x, y + 0.5, e.at.y), this.q, new THREE.Vector3(0.95, 0.8, 0.95)));
-        this.body++; this.bodies.count = Math.min(this.body, MAX_BODIES); this.bodies.instanceMatrix.needsUpdate = true;
+        this.swarm.died(e.at, e.facing);
       } else if (e.kind === 'bite') fx.burst(e.at.x, heightAt(e.at.x, e.at.y) + 0.6, e.at.y, 3, '#d9d0bd', { speed: 1.5, up: 1.5, size: 0.06, life: 0.3 });
       else if (e.kind === 'wallDown' || e.kind === 'propDown') fx.burst(e.at.x, heightAt(e.at.x, e.at.y) + 0.4, e.at.y, 14, '#8a775a', { speed: 2.6, up: 3, size: 0.12, life: 0.9 });
       else if (e.kind === 'crateLanded') { fx.burst(e.at.x, heightAt(e.at.x, e.at.y) + 0.1, e.at.y, 22, '#eef3f6', { speed: 4.5, up: 1.2, size: 0.2, life: 0.9, float: true }); fx.shake = Math.max(fx.shake, 0.08); }
@@ -203,13 +192,14 @@ export class World {
 
   draw(s: State, selected: number[], dt: number, running: boolean) {
     this.clock += dt;
+    if (running) this.keepUp(dt);
     this.setSky(s);
     this.drawSight(s, dt, running);
     const move = running ? dt : 0;
     this.drawUnits(s, selected, move);
     this.drawBugs(s, move);
     this.drawBase(s, move);
-    this.drawSupplies(s);
+    this.drawSupplies(s, move);
     this.fx.update(move);
     const flakes = this.snow.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < flakes.count; i++) {
@@ -220,6 +210,16 @@ export class World {
     this.snow.position.set(this.focus.x - 22, 0, this.focus.y - 20);
     this.aim();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Draws a little less sharply on devices that cannot keep up. */
+  private keepUp(dt: number) {
+    if (document.hidden || dt > 0.2) return;
+    this.pace += (dt - this.pace) * 0.02; this.steady += dt;
+    if (this.steady < 4 || this.pace < 1 / 34 || this.sharp <= 1) return;
+    this.sharp = Math.max(1, this.sharp - 0.4); this.steady = 0; this.pace = 1 / 60;
+    const el = this.renderer.domElement;
+    this.renderer.setPixelRatio(this.sharp); this.renderer.setSize(el.clientWidth, el.clientHeight, false);
   }
 
   /** Lights up what the squad can see, and keeps the fires burning. */
@@ -256,16 +256,9 @@ export class World {
       const f = this.figures.get(u.id);
       if (!f) return;
       if (s.phase === 'deploy') this.smooth.delete(u.id);
-      const v = this.follow(u.id, u, u.facing, dt), fig = f.root.children[0];
-      f.root.position.set(v.x, heightAt(v.x, v.y), v.y);
-      f.stride += u.moving ? dt * 11 : 0;
-      const swing = u.moving ? Math.sin(f.stride) * 0.65 : 0;
-      f.legs[0].rotation.z = swing; f.legs[1].rotation.z = -swing;
-      f.body.position.y = u.moving ? Math.abs(Math.cos(f.stride)) * 0.05 : u.repairing ? Math.sin(this.clock * 14) * 0.03 : 0;
-      f.fallen = alive(u) ? 0 : Math.min(1, f.fallen + dt * 3);
-      fig.rotation.set(0, -v.f, 0); fig.rotateZ(f.fallen * 1.5); fig.position.y = f.fallen * 0.15;
+      const v = this.follow(u.id, u, u.facing, dt);
+      f.pose(u, v, heightAt(v.x, v.y), dt, this.clock);
       f.ring.visible = alive(u) && selected.includes(u.id);
-      f.ring.position.y = 0.05;
       if (u.repairing && dt && Math.random() < 0.35) this.fx.burst(v.x + Math.cos(u.facing) * 0.9, heightAt(v.x, v.y) + 0.6, v.y + Math.sin(u.facing) * 0.9, 2, u.kind === 'medic' ? '#8df0a0' : '#ffe08a', { speed: 1.4, up: 1.8, size: 0.05, life: 0.3, glow: true });
       if (f.ring.visible && u.path.length) {
         let a: Pt = v;
@@ -280,15 +273,7 @@ export class World {
   }
 
   private drawBugs(s: State, dt: number) {
-    const n = [0, 0], up = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
-    for (const b of s.bugs) {
-      if (b.delay > 0 || !isSeen(s, b)) continue;
-      const v = this.follow(b.id, b, b.facing, dt), pose = Math.floor(s.t * 9 + b.id * 0.37) % 2;
-      if (n[pose] >= MAX_BUGS) continue;
-      const bob = Math.sin(s.t * 18 + b.id) * 0.03;
-      this.bugs[pose].setMatrixAt(n[pose]++, this.m.compose(up.set(v.x, heightAt(v.x, v.y) + bob, v.y), this.q.setFromAxisAngle(Y, -v.f), one.setScalar(0.92 + (b.id % 5) * 0.05)));
-    }
-    this.bugs.forEach((mesh, i) => { mesh.count = n[i]; mesh.instanceMatrix.needsUpdate = true; });
+    this.swarm.draw(s, (id, p, f) => this.follow(id, p, f, dt), dt);
     if (this.smooth.size > 400) { const live = new Set([...s.bugs, ...s.units].map((o) => o.id)); for (const id of this.smooth.keys()) if (!live.has(id)) this.smooth.delete(id); }
   }
 
@@ -314,7 +299,7 @@ export class World {
     });
   }
 
-  private drawSupplies(s: State) {
+  private drawSupplies(s: State, dt: number) {
     const wait = s.nextDrop - s.t, coming = s.phase === 'fight' && wait < C.DROP.warning;
     const at = dropZone(s), ground = heightAt(at.x, at.y);
     this.marker.visible = coming;
@@ -328,6 +313,14 @@ export class World {
     this.ship.visible = coming || leaving;
     if (coming) { const k = Math.max(0, wait / C.DROP.warning); this.ship.position.set(at.x - 32 * k * k, ground + 1.7 + 7 * k, at.y); this.ship.rotation.set(0, 0, 0.12 * k); }
     else if (leaving) { const z = dropZone({ ...s, drops: s.drops - 1 }), k = since / 5; this.ship.position.set(z.x - 36 * k * k, heightAt(z.x, z.y) + 1.7 + 9 * k, z.y); this.ship.rotation.set(0, Math.PI * Math.min(1, k * 2), 0.12); }
+
+    // Engine glow, and loose snow blown out from under it.
+    if (this.ship.visible && dt) {
+      const at = this.ship.position, low = at.y - heightAt(at.x, at.z);
+      this.ship.position.y += Math.sin(this.clock * 3.1) * 0.05; this.ship.rotation.x = Math.sin(this.clock * 2.3) * 0.025;
+      for (const [x, y, z] of M.POD_SPOTS) if (Math.random() < dt * 40) this.fx.burst(at.x + x, at.y + y - 0.4, at.z + z, 1, '#8fd8ff', { speed: 0.3, up: -3, size: 0.13, life: 0.16, float: true, glow: true });
+      if (low < 5 && Math.random() < dt * 45) { const a = Math.random() * 6.3, r = 0.8 + Math.random(); this.fx.burst(at.x + Math.cos(a) * r, heightAt(at.x, at.z) + 0.1, at.z + Math.sin(a) * r, 1, '#eef3f6', { speed: 3.5, up: 0.7, size: 0.2, life: 0.9, float: true }); }
+    }
 
     for (const [id, o] of this.crates) if (!s.crates.some((c) => c.id === id)) { this.scene.remove(o); this.crates.delete(id); }
     for (const c of s.crates) if (!this.crates.has(c.id)) {
@@ -361,7 +354,7 @@ export class World {
   // ---- camera ----------------------------------------------------------------------------------
 
   resize(w: number, h: number) {
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.sharp);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();

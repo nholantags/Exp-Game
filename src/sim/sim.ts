@@ -12,10 +12,10 @@ export type Order =
 export interface Unit extends Pt {
   id: number; kind: C.UnitKind; callsign: string; hp: number;
   ammo: number; grenades: number; materials: number;
-  cooldown: number; sidearm: number; facing: number; moving: boolean; repairing: boolean; revive: number;
+  cooldown: number; sidearm: number; facing: number; moving: boolean; repairing: boolean; revive: number; pace: number;
   path: Pt[]; order: Order | null;
 }
-export interface Bug extends Pt { id: number; hp: number; cooldown: number; facing: number; delay: number }
+export interface Bug extends Pt { id: number; hp: number; cooldown: number; facing: number; delay: number; vx?: number; vy?: number }
 export interface Wall extends Pt { hp: number }
 export interface Prop extends Pt { kind: PropKind; hp: number }
 export interface Crate extends Pt { id: number; ammo: number; grenades: number; materials: number; health: number }
@@ -43,7 +43,8 @@ export interface State {
 /** Things that happened during a step, for drawing and sound. */
 export type GameEvent =
   | { kind: 'shot'; by: number; from: Pt; to: Pt; hit: boolean; heavy: boolean }
-  | { kind: 'mortar'; from: Pt }
+  | { kind: 'mortar'; by: number; from: Pt }
+  | { kind: 'throw'; by: number }
   | { kind: 'blast'; at: Pt; shell: boolean }
   | { kind: 'bugDied'; at: Pt; facing: number }
   | { kind: 'bite'; at: Pt }
@@ -61,7 +62,7 @@ export function newStage(rules: Setup, seed = 1, time: C.TimeOfDay = 'day', weat
     units: rules.squad.map((kind, i) => {
       const d = C.UNIT[kind], n = used[kind] ?? 0;
       used[kind] = n + 1;
-      return { id: i + 1, kind, callsign: C.CALLSIGNS[kind][n % 3], ...posts[i], hp: d.hp, ammo: Math.round(d.ammo * rules.mods.ammo), grenades: d.grenades, materials: d.materials, cooldown: 0, sidearm: 0, facing: 0, moving: false, repairing: false, revive: 0, path: [], order: null };
+      return { id: i + 1, kind, callsign: C.CALLSIGNS[kind][n % 3], ...posts[i], hp: d.hp, ammo: Math.round(d.ammo * rules.mods.ammo), grenades: d.grenades, materials: d.materials, cooldown: 0, sidearm: 0, facing: 0, moving: false, repairing: false, revive: 0, pace: 0, path: [], order: null };
     }),
     bugs: [], crates: [], grenades: [], fires: [], sentries: [], sentriesLeft: rules.sentries, strikesLeft: rules.strikes,
     walls: map.walls.map((w) => ({ ...w, hp: C.WALL_HP })),
@@ -348,7 +349,7 @@ function fireAtGroups(s: State, u: Unit, ev: GameEvent[]) {
   const solid = solidTiles(s);
   let best: Pt | null = null, most = C.MORTAR.group - 1;
   const ahead = s.bugs.filter((b) => alive(b) && b.delay <= 0 && isSeen(s, b)).map((b) => {
-    const lead = b.cooldown > 0 ? 0 : C.BUG.speed * C.WEATHER[s.weather].speed * C.BUG_SPEED_ON[groundAt(s, b)] * C.MORTAR.flight * 0.9;
+    const lead = b.cooldown > 0 ? 0 : Math.max(Math.hypot(b.vx ?? 0, b.vy ?? 0), C.BUG.speed * C.WEATHER[s.weather].speed * C.BUG_SPEED_ON[groundAt(s, b)] * 0.9) * C.MORTAR.flight * 0.9;
     const at = (d: number) => ({ x: b.x + Math.cos(b.facing) * d, y: b.y + Math.sin(b.facing) * d });
     // A wall or cover on the way will hold them up.
     const block = tilesOnLine(b, at(lead)).find((i) => solid.has(i));
@@ -367,21 +368,35 @@ function fireShell(s: State, u: Unit, at: Pt, ev: GameEvent[]) {
   u.cooldown = C.UNIT.bombardier.interval;
   u.facing = Math.atan2(at.y - u.y, at.x - u.x);
   s.grenades.push({ x: at.x, y: at.y, fromX: u.x, fromY: u.y, t: 0, shell: true });
-  ev.push({ kind: 'mortar', from: { x: u.x, y: u.y } });
+  ev.push({ kind: 'mortar', by: u.id, from: { x: u.x, y: u.y } });
 }
 
+/** Troopers get up to speed, round their corners, step around each other and slow down to stop. */
 function walk(s: State, u: Unit, speed: number) {
   u.moving = u.path.length > 0;
-  if (!u.moving) return;
-  let left = speed * C.SPEED_ON[groundAt(s, u)] * C.DT;
-  const solid = solidTiles(s);
-  while (left > 0 && u.path.length) {
-    const next = u.path[0], d = dist(u, next), t = tileOf(next);
-    if (solid.has(idx(t.x, t.y))) { u.path = []; break; }
-    if (d > 0.01) u.facing = Math.atan2(next.y - u.y, next.x - u.x);
-    if (d <= left) { u.x = next.x; u.y = next.y; u.path.shift(); left -= d; }
-    else { u.x += ((next.x - u.x) / d) * left; u.y += ((next.y - u.y) / d) * left; left = 0; }
+  if (!u.moving) { u.pace = 0; return; }
+  const solid = solidTiles(s), blocked = (p: Pt) => { const t = tileOf(p); return solid.has(idx(t.x, t.y)); };
+  const stuck = blocked(u), last = u.path.length === 1, next = u.path[0], d = dist(u, next);
+  if (blocked(next)) { u.path = []; u.pace = 0; return; }
+  const slowing = last ? Math.min(1, 0.35 + d / 0.7) : 1;
+  u.pace = Math.min(slowing, (u.pace ?? 0) + C.DT / C.SPEED_UP);
+  const left = speed * u.pace * C.SPEED_ON[groundAt(s, u)] * C.DT;
+  if (d <= left) { u.x = next.x; u.y = next.y; u.path.shift(); return; }
+  if (!last && d < C.CORNER) { u.path.shift(); return walk(s, u, speed); }
+  let dx = (next.x - u.x) / d, dy = (next.y - u.y) / d;
+  if (d > 0.8) for (const o of s.units) {
+    const near = dist(o, u);
+    if (o === u || !alive(o) || near > 0.8 || near < 0.01) continue;
+    const ahead = ((o.x - u.x) * dx + (o.y - u.y) * dy) / near;
+    if (ahead < 0) continue;
+    // Pass on the side that is already open, or on the right when head on.
+    const side = Math.sign((o.x - u.x) * dy - (o.y - u.y) * dx) || 1, push = (0.8 - near) * 1.1 * side;
+    [dx, dy] = [dx - dy * push, dy + dx * push];
   }
+  const n = Math.hypot(dx, dy) || 1, to = { x: u.x + (dx / n) * left, y: u.y + (dy / n) * left };
+  if (blocked(to) && !stuck) { to.x = u.x + ((next.x - u.x) / d) * left; to.y = u.y + ((next.y - u.y) / d) * left; }
+  u.facing = Math.atan2(to.y - u.y, to.x - u.x);
+  u.x = to.x; u.y = to.y;
 }
 
 function followOrder(s: State, u: Unit, ev: GameEvent[]) {
@@ -396,6 +411,7 @@ function followOrder(s: State, u: Unit, ev: GameEvent[]) {
     u.cooldown = 0.7;
     u.facing = Math.atan2(o.y - u.y, o.x - u.x);
     s.grenades.push({ x: o.x, y: o.y, fromX: u.x, fromY: u.y, t: 0, shell: false });
+    ev.push({ kind: 'throw', by: u.id });
   } else if (o.kind === 'sentry') {
     u.order = null;
     const t = tileOf(o), taken = solidTiles(s).has(idx(t.x, t.y)) || [...s.units, ...s.bugs].some((v) => alive(v) && dist(v, t) < 0.7);
@@ -554,6 +570,7 @@ function stepBugs(s: State, ev: GameEvent[]) {
       b.facing = Math.atan2(at.y - b.y, at.x - b.x);
       if (b.cooldown > 0) return;
       b.cooldown = C.BUG.interval;
+      b.vx = b.vy = 0;
       hurt();
       ev.push({ kind: 'bite', at: { x: at.x, y: at.y } });
     };
@@ -561,15 +578,22 @@ function stepBugs(s: State, ev: GameEvent[]) {
     let goal: Pt;
     if (prey) {
       if (dist(prey, b) <= C.BUG.reach) { bite(prey, () => damageUnit(s, prey, C.BUG.damage, ev)); continue; }
-      goal = prey;
+      // Come in from different sides, so a pack closes around its prey.
+      const spread = ((b.id * 2.4) % 6.283), wide = Math.min(1.1, Math.max(0, dist(prey, b) - 1.4) * 0.6);
+      goal = { x: prey.x + Math.cos(spread) * wide, y: prey.y + Math.sin(spread) * wide };
     } else {
       const chunk = CORE_TILES.find((p) => dist(p, b) <= C.BUG.reach + 0.1);
       if (chunk) { bite(chunk, () => { s.core = Math.max(0, s.core - C.BUG.damage); }); continue; }
-      const t = tileOf(b);
-      goal = neighbours(t.x, t.y, (i) => !cover.has(i))
-        .reduce<Pt>((best, n) => (field[idx(n.x, n.y)] < field[idx(best.x, best.y)] ? n : best), t);
+      const down = (p: Pt) => neighbours(p.x, p.y, (i) => !cover.has(i)).reduce<Pt>((best, n) => (field[idx(n.x, n.y)] < field[idx(best.x, best.y)] ? n : best), p);
+      goal = down(tileOf(b));
       const wall = walls.get(idx(goal.x, goal.y));
       if (wall && dist(b, wall) <= C.BUG.reach + 0.3) { bite(wall, () => damageWall(wall, C.BUG.damage, ev)); continue; }
+      // Look a few tiles ahead, so the swarm flows instead of stepping from tile to tile.
+      for (let k = 0, far = goal; k < 3 && !wall; k++) {
+        far = down(far);
+        if (!tilesOnLine(b, far).every((i) => !cover.has(i) && !walls.has(i) && !coreTiles.has(i))) break;
+        goal = far;
+      }
     }
 
     // Head for the goal while keeping clear of the rest of the swarm.
@@ -580,11 +604,16 @@ function stepBugs(s: State, ev: GameEvent[]) {
       const d = o === b ? 9 : dist(o, b);
       if (d < 0.75 && o.delay <= 0) { const push = (0.75 - d) * 1.6; dx += ((b.x - o.x) / (d || 1)) * push; dy += ((b.y - o.y) / (d || 1)) * push; }
     }
-    const v = C.BUG.speed * C.WEATHER[s.weather].speed * C.BUG_SPEED_ON[groundAt(s, b)] * C.DT, n = Math.max(1, Math.hypot(dx, dy));
-    b.facing = Math.atan2(dy, dx);
-    const stuck = solid(b);
+    // Each bug has its own pace and weave, and cannot turn on the spot.
+    const own = 0.9 + ((b.id * 7) % 11) * 0.02, weave = Math.sin(s.t * 2.2 + b.id * 1.7) * 0.22;
+    const v = C.BUG.speed * own * C.WEATHER[s.weather].speed * C.BUG_SPEED_ON[groundAt(s, b)], n = Math.max(1, Math.hypot(dx, dy));
+    const turn = Math.min(1, C.DT * C.BUG.agility);
+    b.vx = (b.vx ?? 0) + (((dx - dy * weave) / n) * v - (b.vx ?? 0)) * turn;
+    b.vy = (b.vy ?? 0) + (((dy + dx * weave) / n) * v - (b.vy ?? 0)) * turn;
+    if (Math.hypot(b.vx, b.vy) > 0.2) b.facing = Math.atan2(b.vy, b.vx);
+    const stuck = solid(b), mx = b.vx * C.DT, my = b.vy * C.DT;
     const go = (x: number, y: number) => { if (inside(Math.round(x), Math.round(y)) && (stuck || !solid({ x, y }))) { b.x = x; b.y = y; return true; } return false; };
-    const mx = (dx / n) * v, my = (dy / n) * v;
-    if (!go(b.x + mx, b.y + my) && !go(b.x + mx, b.y)) go(b.x, b.y + my);
+    if (go(b.x + mx, b.y + my)) continue;
+    if (go(b.x + mx, b.y)) b.vy = 0; else if (go(b.x, b.y + my)) b.vx = 0; else { b.vx = 0; b.vy = 0; }
   }
 }

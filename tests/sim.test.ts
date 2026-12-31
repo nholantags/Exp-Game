@@ -45,6 +45,28 @@ describe('moving', () => {
   });
 });
 
+describe('moving naturally', () => {
+  it('speeds up from a standstill and slows down to stop', () => {
+    const s = quiet(); s.units[0].x = 14; s.units[0].y = 1; orderMove(s, [1], { x: 8, y: 1 });
+    const gaps: number[] = []; let x = s.units[0].x;
+    while (s.units[0].path.length) { step(s); gaps.push(Math.abs(s.units[0].x - x)); x = s.units[0].x; }
+    expect(gaps[0]).toBeLessThan(gaps[20] * 0.3); expect(gaps[gaps.length - 3]).toBeLessThan(gaps[20] * 0.9);
+  });
+  it('lets two troopers pass each other in the open without overlapping', () => {
+    const s = quiet(); s.units.slice(2).forEach((u) => { u.x = 1; u.y = 20; });
+    Object.assign(s.units[0], { x: 1, y: 2 }); Object.assign(s.units[1], { x: 7, y: 2 });
+    orderMove(s, [1], { x: 7, y: 2 }); orderMove(s, [2], { x: 1, y: 2 });
+    let closest = 9; for (let k = 0; k < 150; k++) { step(s); closest = Math.min(closest, dist(s.units[0], s.units[1])); }
+    expect(closest).toBeGreaterThan(0.3); expect(s.units[0].path).toEqual([]); expect(s.units[1].path).toEqual([]);
+  });
+  it('closes in on a trooper from several sides', () => {
+    const s = quiet(); s.units.forEach((u) => { u.ammo = 0; u.hp = 1e6; }); s.units.slice(1).forEach((u) => { u.x = 1; u.y = 20; }); Object.assign(s.units[0], { x: 30, y: 10.5 }); s.props = s.props.map((p) => ({ ...p, hp: 0 }));
+    s.bugs = Array.from({ length: 6 }, (_, k) => ({ ...bug(34, 9.5 + k * 0.4, 1e6), id: 700 + k })); run(s, 5);
+    const angles = s.bugs.map((b) => Math.atan2(b.y - 10.5, b.x - 30)).sort((a, b) => a - b);
+    expect(angles[5] - angles[0]).toBeGreaterThan(1.3);
+  });
+});
+
 describe('fighting', () => {
   it('spends ammo to kill a bug', () => {
     const s = quiet(); s.units[2].hp = 0; s.bugs = [bug(26, 5)]; run(s, 4);

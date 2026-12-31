@@ -13,6 +13,10 @@ export type UnitKind = keyof typeof UNIT;
 /** Names, handed out in order. */
 export const CALLSIGNS: Record<UnitKind, string[]> = { rifleman: ['Kov', 'Ash', 'Den'], engineer: ['Tull', 'Orla', 'Beck'], sniper: ['Mira', 'Pell', 'Yan'], bombardier: ['Brom', 'Hale', 'Sura'], heavy: ['Goss', 'Rook', 'Vada'], medic: ['Lin', 'Ives', 'Tam'] };
 
+/** Seconds for a trooper to reach full speed, and how early they start turning at a corner. */
+export const SPEED_UP = 0.3;
+export const CORNER = 0.3;
+
 /** Multipliers while moving or while standing in a trench. */
 export const MOVING_ACCURACY = 0.6;
 export const TRENCH_DAMAGE_TAKEN = 0.6;
@@ -43,7 +47,7 @@ export const WEATHER = { clear: { sight: 1, speed: 1, drops: 1, spread: 1, swarm
 export type TimeOfDay = keyof typeof TIME;
 export type Weather = keyof typeof WEATHER;
 
-export const BUG = { hp: 55, speed: 2.25, damage: 9, interval: 0.8, reach: 1.15, notice: 4.5 };
+export const BUG = { hp: 55, speed: 2.1, damage: 9, interval: 0.8, reach: 1.15, notice: 4.5, agility: 7 };
 export const WAVE = { first: 8, every: 17, spread: 5 };
 
 export const WALL_HP = 150;
