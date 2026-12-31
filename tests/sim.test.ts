@@ -87,6 +87,13 @@ describe('base and supplies', () => {
     orderRepair(s, 4, 8); run(s, 14);
     expect(s.walls[8].hp).toBeCloseTo(50, 0);
   });
+  it('always lands supplies at the same two spots, behind the front trench', () => {
+    const s = quiet(); s.nextDrop = 1;
+    const landed = run(s, C.DROP.every * 5).flatMap((e) => (e.kind === 'crateLanded' ? [e.at] : []));
+    expect(landed.length).toBe(5);
+    expect(new Set(landed.map((p) => `${p.x},${p.y}`)).size).toBe(2);
+    expect(landed.every((p) => p.x < 19)).toBe(true);
+  });
   it('refills from a crate up to the limit', () => {
     const s = quiet(); s.nextDrop = 0.1; s.units[0].ammo = 10;
     Object.assign(s.units[0], { x: 15, y: 7 }); run(s, 0.3);
@@ -140,7 +147,7 @@ export function play(seed: number, active: boolean): State {
 }
 
 describe('balance', () => {
-  const seeds = [1, 2, 3, 4, 5, 6, 7, 8];
+  const seeds = Array.from({ length: 16 }, (_, k) => k + 1);
   it('punishes standing still and rewards playing', () => {
     const idle = seeds.map((n) => play(n, false)), busy = seeds.map((n) => play(n, true));
     const line = (r: State[]) => r.map((s) => `${s.phase}@${s.t.toFixed(0)}s core${s.core.toFixed(0)} up${s.units.filter((u) => u.hp > 0).length} kills${s.kills}`).join(' | ');

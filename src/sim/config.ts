@@ -24,7 +24,7 @@ export const MELEE = { range: 1.4, damage: 11, interval: 0.8 };
 export const GRENADE = { range: 7.5, radius: 2.3, damage: 75, flight: 0.65 };
 
 export const BUG = { hp: 42, speed: 2.1, damage: 7, interval: 0.8, reach: 1.15, notice: 4.5 };
-export const WAVE = { first: 8, every: 17, base: 4, growth: 1.1, spread: 5 };
+export const WAVE = { first: 8, every: 17, base: 4, growth: 1.25, spread: 5 };
 
 export const WALL_HP = 150;
 export const CORE_HP = 500;
